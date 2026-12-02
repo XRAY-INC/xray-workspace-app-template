@@ -78,6 +78,26 @@ GET /api/v1/manifest   → 200 {"data":{ …your manifest }}
 | `GET /api/v1/pages`, `/pages/{id}`           | Server-driven UI: your page list and `PageDocument`s.              |
 | `POST /api/v1/actions/{id}`                  | A block's action (a button, a form). Requires `Idempotency-Key`.   |
 
+### Pages: what the workspace accepts
+
+The workspace validates every `PageDocument` (and every action result's
+`patch`) on its way through, and refuses the whole page if one field is off.
+The exact contract is
+[`contract/page-document.schema.json`](../contract/page-document.schema.json),
+with the workspace's verdict on sample pages in
+[`contract/workspace-v1.json`](../contract/workspace-v1.json) (`sdui.blocks`)
+and a typed copy in [`examples/sdui-todo/blocks.ts`](../examples/sdui-todo/blocks.ts).
+
+- Nine block types: `heading` `text` `stat` `table` `list` `card` `media`
+  `form` `actions`. Anything else refuses the page.
+- Every button needs a `style`, and an action `id` is letters, digits, `-` and
+  `_` only (`complete--t3`, not `complete:t3`).
+- A list row's `deepLink` makes it a link; `/svc/<slug>/<pageId>` opens another
+  of your pages, listed or not.
+- A refused page shows your organization (and XRAY's platform admins) the
+  reason and the field, for example
+  `The service returned an invalid page (schema: blocks.2.accent: …)`.
+
 ### Search: every app serves it
 
 Members find things with the workspace's ⌘K search, and it reaches into every

@@ -233,6 +233,335 @@
         "valid": false
       }
     ],
+    "blocks": {
+      "icons": [
+        "activity",
+        "alert",
+        "bell",
+        "calendar",
+        "chart",
+        "check",
+        "clock",
+        "file",
+        "folder",
+        "inbox",
+        "info",
+        "link",
+        "list",
+        "mail",
+        "search",
+        "settings",
+        "star",
+        "tag",
+        "user",
+        "users",
+        "warning",
+        "zap"
+      ],
+      "accents": [
+        "neutral",
+        "brand",
+        "success",
+        "warning",
+        "danger",
+        "info"
+      ],
+      "fieldTypes": [
+        "text",
+        "number",
+        "email",
+        "select",
+        "textarea",
+        "date"
+      ],
+      "actionIdPattern": "^[a-zA-Z0-9_-]+$",
+      "limits": {
+        "pageBytes": 262144,
+        "blocks": 200,
+        "listItems": 500,
+        "tableRows": 500,
+        "tableColumns": 24,
+        "formFields": 40,
+        "recordKeys": 60
+      },
+      "pages": [
+        {
+          "name": "a card with only a title",
+          "document": {
+            "blockVersion": "v1",
+            "title": "Contract case",
+            "blocks": [
+              {
+                "type": "card",
+                "title": "Welcome"
+              }
+            ]
+          },
+          "valid": true
+        },
+        {
+          "name": "a card with a workspace accent and icon",
+          "document": {
+            "blockVersion": "v1",
+            "title": "Contract case",
+            "blocks": [
+              {
+                "type": "card",
+                "title": "Inbox",
+                "body": "3 new",
+                "icon": "inbox",
+                "accent": "brand"
+              }
+            ]
+          },
+          "valid": true
+        },
+        {
+          "name": "a card with an accent the workspace does not know",
+          "document": {
+            "blockVersion": "v1",
+            "title": "Contract case",
+            "blocks": [
+              {
+                "type": "card",
+                "title": "Welcome",
+                "accent": "slate"
+              }
+            ]
+          },
+          "valid": false,
+          "reason": "schema",
+          "detail": "blocks.0.accent: Invalid option: expected one of \"neutral\"|\"brand\"|\"success\"|\"warning\"|\"danger\"|\"info\""
+        },
+        {
+          "name": "a card with an icon the workspace does not know",
+          "document": {
+            "blockVersion": "v1",
+            "title": "Contract case",
+            "blocks": [
+              {
+                "type": "card",
+                "title": "Welcome",
+                "icon": "list-todo"
+              }
+            ]
+          },
+          "valid": false,
+          "reason": "schema",
+          "detail": "blocks.0.icon: Invalid option: expected one of \"activity\"|\"alert\"|\"bell\"|\"calendar\"|\"chart\"|\"check\"|\"clock\"|\"file\"|\"folder\"|\"inbox\"|\"info\"|\"link\"|\"list\"|\"mail\"|\"search\"|\"settings\"|\"star\"|\"tag\"|\"user\"|\"users\"|\"warning\"|\"zap\""
+        },
+        {
+          "name": "a list whose items carry buttons",
+          "document": {
+            "blockVersion": "v1",
+            "title": "Contract case",
+            "blocks": [
+              {
+                "type": "list",
+                "items": [
+                  {
+                    "title": "Episode 12",
+                    "actions": [
+                      {
+                        "id": "approve-12",
+                        "label": "Approve",
+                        "style": "primary"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "valid": true
+        },
+        {
+          "name": "an empty list",
+          "document": {
+            "blockVersion": "v1",
+            "title": "Contract case",
+            "blocks": [
+              {
+                "type": "list",
+                "items": []
+              }
+            ]
+          },
+          "valid": true
+        },
+        {
+          "name": "a list item linking to another of the app's pages",
+          "document": {
+            "blockVersion": "v1",
+            "title": "Contract case",
+            "blocks": [
+              {
+                "type": "list",
+                "items": [
+                  {
+                    "title": "Episode 12",
+                    "deepLink": "/svc/teamapp/episode-12"
+                  }
+                ]
+              }
+            ]
+          },
+          "valid": true
+        },
+        {
+          "name": "a button without a style",
+          "document": {
+            "blockVersion": "v1",
+            "title": "Contract case",
+            "blocks": [
+              {
+                "type": "actions",
+                "buttons": [
+                  {
+                    "id": "refresh",
+                    "label": "Refresh"
+                  }
+                ]
+              }
+            ]
+          },
+          "valid": false,
+          "reason": "schema",
+          "detail": "blocks.0.buttons.0.style: Invalid option: expected one of \"primary\"|\"secondary\"|\"danger\""
+        },
+        {
+          "name": "a button whose id has a colon",
+          "document": {
+            "blockVersion": "v1",
+            "title": "Contract case",
+            "blocks": [
+              {
+                "type": "actions",
+                "buttons": [
+                  {
+                    "id": "approve:12",
+                    "label": "Approve",
+                    "style": "primary"
+                  }
+                ]
+              }
+            ]
+          },
+          "valid": false,
+          "reason": "schema",
+          "detail": "blocks.0.buttons.0.id: action id must be [a-zA-Z0-9_-] (no path separators)"
+        },
+        {
+          "name": "an actions block with no buttons",
+          "document": {
+            "blockVersion": "v1",
+            "title": "Contract case",
+            "blocks": [
+              {
+                "type": "actions",
+                "buttons": []
+              }
+            ]
+          },
+          "valid": false,
+          "reason": "schema",
+          "detail": "blocks.0.buttons: Too small: expected array to have >=1 items"
+        },
+        {
+          "name": "a block type the workspace does not know",
+          "document": {
+            "blockVersion": "v1",
+            "title": "Contract case",
+            "blocks": [
+              {
+                "type": "badge",
+                "text": "New",
+                "tone": "info"
+              }
+            ]
+          },
+          "valid": false,
+          "reason": "schema",
+          "detail": "blocks.0.type: Invalid discriminator value. Expected 'heading' | 'text' | 'stat' | 'table' | 'list' | 'card' | 'media' | 'form' | 'actions'"
+        },
+        {
+          "name": "a plain-text field carrying markup",
+          "document": {
+            "blockVersion": "v1",
+            "title": "Contract case",
+            "blocks": [
+              {
+                "type": "stat",
+                "label": "<b>Open</b>",
+                "value": "4"
+              }
+            ]
+          },
+          "valid": false,
+          "reason": "schema",
+          "detail": "blocks.0.label: plain-text fields must not contain raw HTML/markup"
+        },
+        {
+          "name": "a form field asking for a password",
+          "document": {
+            "blockVersion": "v1",
+            "title": "Contract case",
+            "blocks": [
+              {
+                "type": "form",
+                "fields": [
+                  {
+                    "name": "password",
+                    "label": "Password",
+                    "type": "text"
+                  }
+                ],
+                "submit": {
+                  "id": "save",
+                  "label": "Save",
+                  "style": "primary"
+                }
+              }
+            ]
+          },
+          "valid": false,
+          "reason": "schema",
+          "detail": "blocks.0.fields.0: form fields must not solicit passwords or other credentials (DSN-7)"
+        },
+        {
+          "name": "media from the app's own origin",
+          "document": {
+            "blockVersion": "v1",
+            "title": "Contract case",
+            "blocks": [
+              {
+                "type": "media",
+                "url": "https://teamapp.example/cover.png",
+                "alt": "Cover art"
+              }
+            ]
+          },
+          "valid": true
+        },
+        {
+          "name": "media from another origin",
+          "document": {
+            "blockVersion": "v1",
+            "title": "Contract case",
+            "blocks": [
+              {
+                "type": "media",
+                "url": "https://elsewhere.example/cover.png",
+                "alt": "Cover art"
+              }
+            ]
+          },
+          "valid": false,
+          "reason": "unsafe-media-origin",
+          "detail": "https://elsewhere.example/cover.png"
+        }
+      ]
+    },
     "markdown": {
       "maxLength": 8000,
       "cases": [

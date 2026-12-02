@@ -23,11 +23,15 @@ export interface ServiceContext {
   repo: TodoRepository;
   /** Set when the live tasks API was unavailable and seed data is standing in. */
   notice?: string;
+  /** Your registered slug: deep links to your own pages are `/svc/<slug>/<page id>`. */
+  slug?: string;
 }
 
+const DEFAULT_SLUG = "sduitodo";
+
 export const PAGES: PageRef[] = [
-  { id: "today", title: "Today", icon: "list-todo", order: 1 },
-  { id: "insights", title: "Insights", icon: "bar-chart", order: 2 },
+  { id: "today", title: "Today" },
+  { id: "insights", title: "Insights" },
 ];
 
 export function listPages(): PageRef[] {
@@ -36,77 +40,46 @@ export function listPages(): PageRef[] {
 
 /* --------------------------------------------------------------- helpers */
 
-const PRIORITY_TONE: Record<TodoPriority, "critical" | "warning" | "neutral"> = {
-  high: "critical",
-  medium: "warning",
-  low: "neutral",
-};
-
 const PRIORITY_LABEL: Record<TodoPriority, string> = { high: "High", medium: "Medium", low: "Low" };
 
-function todoListItem(todo: Todo): Block {
-  const done = todo.status === "done";
-  return {
-    type: "list",
-    items: [
-      {
-        title: todo.title,
-        body:
-          [todo.project, todo.dueDate ? `Due ${todo.dueDate}` : null].filter(Boolean).join(" · ") ||
-          undefined,
-        badge: done
-          ? { text: "Done", tone: "good" as const }
-          : { text: PRIORITY_LABEL[todo.priority], tone: PRIORITY_TONE[todo.priority] },
-        actions: [
-          done
-            ? { id: `reopen:${todo.id}`, label: "Reopen", style: "secondary" as const }
-            : { id: `complete:${todo.id}`, label: "Complete", style: "primary" as const },
-        ],
-      },
-    ],
-  };
+/**
+ * Action ids are `<verb>--<task id>`. The workspace allows only letters,
+ * digits, `-` and `_` in an action id (it becomes part of a URL path), so a
+ * colon — `complete:t3` — would get the whole page refused.
+ */
+const ACTION_SEPARATOR = "--";
+
+function actionFor(todo: Todo) {
+  return todo.status === "done"
+    ? { id: `reopen${ACTION_SEPARATOR}${todo.id}`, label: "Reopen", style: "secondary" as const }
+    : { id: `complete${ACTION_SEPARATOR}${todo.id}`, label: "Complete", style: "primary" as const };
 }
 
-/** Group consecutive todos into a single list block for tidier rendering. */
-function todoList(todos: Todo[], empty: string): Block {
-  if (todos.length === 0) return { type: "list", items: [], empty };
-  const done = (t: Todo) => t.status === "done";
+/** A detail page per task: not in the page list, reached from a list row's deep link. */
+const TODO_PAGE_PREFIX = "todo-";
+
+function pagePath(ctx: ServiceContext, pageId: string): string {
+  return `/svc/${encodeURIComponent(ctx.slug ?? DEFAULT_SLUG)}/${encodeURIComponent(pageId)}`;
+}
+
+function describe(todo: Todo): string {
+  const status = todo.status === "done" ? "Done" : `${PRIORITY_LABEL[todo.priority]} priority`;
+  return [status, todo.project, todo.dueDate ? `Due ${todo.dueDate}` : null]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Each row links to the task's own page; its button stays beside the link. */
+function todoList(ctx: ServiceContext, todos: Todo[]): Block {
   return {
     type: "list",
     items: todos.map((todo) => ({
       title: todo.title,
-      body:
-        [todo.project, todo.dueDate ? `Due ${todo.dueDate}` : null].filter(Boolean).join(" · ") ||
-        undefined,
-      badge: done(todo)
-        ? { text: "Done", tone: "good" as const }
-        : { text: PRIORITY_LABEL[todo.priority], tone: PRIORITY_TONE[todo.priority] },
-      actions: [
-        done(todo)
-          ? { id: `reopen:${todo.id}`, label: "Reopen", style: "secondary" as const }
-          : {
-              id: `complete:${todo.id}`,
-              label: "Complete",
-              style: "primary" as const,
-              confirm: undefined,
-            },
-      ],
+      body: describe(todo),
+      deepLink: pagePath(ctx, `${TODO_PAGE_PREFIX}${todo.id}`),
+      actions: [actionFor(todo)],
     })),
-    empty,
   };
-}
-
-function completionsByDay(todos: Todo[]): { label: string; value: number }[] {
-  const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-  const counts = new Map<string, number>(days.map((d) => [d, 0]));
-  // Deterministic demo distribution keyed off completedOn's day; falls back to
-  // spreading completed items across the week so the chart is never empty.
-  const done = todos.filter((t) => t.status === "done");
-  done.forEach((t, i) => {
-    const day = days[(t.completedOn ? new Date(t.completedOn).getDay() + 6 : i) % 7];
-    counts.set(day, (counts.get(day) ?? 0) + 1);
-  });
-  return days.map((d) => ({ label: d, value: counts.get(d) ?? 0 }));
 }
 
 /* ----------------------------------------------------------------- pages */
@@ -114,14 +87,12 @@ function completionsByDay(todos: Todo[]): { label: string; value: number }[] {
 function todayPage(ctx: ServiceContext, todos: Todo[]): PageDocument {
   const open = todos.filter((t) => t.status === "open");
   const done = todos.filter((t) => t.status === "done");
-  const dueToday = open.filter((t) => t.dueDate === "2026-07-13" || t.dueDate === "2026-07-14");
+  const dueSoon = open.filter((t) => t.dueDate === "2026-07-13" || t.dueDate === "2026-07-14");
 
   const blocks: Block[] = [
-    { type: "heading", text: "Today", level: 2 },
     {
       type: "text",
       md: `You have **${open.length}** open task${open.length === 1 ? "" : "s"}. Keep the migration moving.`,
-      emphasis: "muted",
     },
   ];
 
@@ -131,77 +102,31 @@ function todayPage(ctx: ServiceContext, todos: Todo[]): PageDocument {
       title: "Sample data",
       body: ctx.notice,
       icon: "inbox",
-      accent: "amber",
+      accent: "warning",
     });
   }
 
   blocks.push(
+    { type: "stat", label: "Open", value: String(open.length), emphasis: "strong" },
     {
-      type: "statGroup",
-      stats: [
-        {
-          label: "Open",
-          value: String(open.length),
-          emphasis: "strong",
-          icon: "circle",
-          trend: undefined,
-        },
-        {
-          label: "Due soon",
-          value: String(dueToday.length),
-          emphasis: "default",
-          icon: "clock",
-          trend: dueToday.length ? "up" : "flat",
-        },
-        {
-          label: "Completed",
-          value: String(done.length),
-          emphasis: "default",
-          icon: "check-circle",
-          trend: "up",
-        },
-      ],
+      type: "stat",
+      label: "Due soon",
+      value: String(dueSoon.length),
+      trend: dueSoon.length ? "up" : "flat",
     },
-    { type: "divider" },
+    { type: "stat", label: "Completed", value: String(done.length), trend: "up" },
     {
       type: "form",
       fields: [
-        {
-          kind: "text",
-          id: "title",
-          label: "New task",
-          placeholder: "e.g. Rotate GUARDIAN_SIGNING_KEY",
-          required: true,
-        },
-        {
-          kind: "select",
-          id: "priority",
-          label: "Priority",
-          options: [
-            { value: "high", label: "High" },
-            { value: "medium", label: "Medium" },
-            { value: "low", label: "Low" },
-          ],
-        },
+        { name: "title", label: "New task", type: "text", required: true },
+        { name: "priority", label: "Priority", type: "select", options: ["high", "medium", "low"] },
       ],
-      submit: { id: "create", label: "Add task", style: "primary", input: ["title", "priority"] },
+      submit: { id: "create", label: "Add task", style: "primary" },
     },
-    { type: "divider" },
-    {
-      type: "tabs",
-      tabs: [
-        {
-          id: "active",
-          title: `Active (${open.length})`,
-          blocks: [todoList(open, "Nothing open — inbox zero. 🎉")],
-        },
-        {
-          id: "completed",
-          title: `Completed (${done.length})`,
-          blocks: [todoList(done, "No completed tasks yet.")],
-        },
-      ],
-    },
+    { type: "heading", text: `Open (${open.length})`, level: 3 },
+    open.length > 0 ? todoList(ctx, open) : { type: "text", md: "Nothing open — inbox zero." },
+    { type: "heading", text: `Completed (${done.length})`, level: 3 },
+    done.length > 0 ? todoList(ctx, done) : { type: "text", md: "No completed tasks yet." },
   );
 
   // `title` is the workspace's top bar; `subtitle` the line under it.
@@ -219,42 +144,21 @@ function insightsPage(_ctx: ServiceContext, todos: Todo[]): PageDocument {
     byProject.set(key, row);
   });
 
-  const priorityCounts = (["high", "medium", "low"] as const).map((p) => ({
-    label: PRIORITY_LABEL[p],
-    value: open.filter((t) => t.priority === p).length,
-    tone:
-      PRIORITY_TONE[p] === "critical"
-        ? ("critical" as const)
-        : PRIORITY_TONE[p] === "warning"
-          ? ("warning" as const)
-          : ("neutral" as const),
-  }));
-
   const blocks: Block[] = [
-    { type: "heading", text: "Insights", level: 2 },
-    { type: "text", md: "Completion trend and where the open work sits.", emphasis: "muted" },
-    {
-      type: "chart",
-      chartType: "bar",
-      title: "Completed this week",
-      unit: "tasks",
-      accent: "teal",
-      points: completionsByDay(todos),
-    },
-    {
-      type: "chart",
-      chartType: "donut",
-      title: "Open work by priority",
-      accent: "violet",
-      points: priorityCounts,
-    },
+    { type: "text", md: "Where the open work sits." },
+    ...(["high", "medium", "low"] as const).map((p): Block => ({
+      type: "stat",
+      label: `${PRIORITY_LABEL[p]} priority open`,
+      value: String(open.filter((t) => t.priority === p).length),
+      ...(p === "high" ? { emphasis: "strong" as const } : {}),
+    })),
     { type: "heading", text: "By project", level: 3 },
     {
       type: "table",
       columns: [
-        { key: "project", label: "Project", align: "left" },
-        { key: "open", label: "Open", align: "right" },
-        { key: "done", label: "Done", align: "right" },
+        { key: "project", label: "Project" },
+        { key: "open", label: "Open" },
+        { key: "done", label: "Done" },
       ],
       rows: [...byProject.entries()].map(([project, r]) => ({
         project,
@@ -267,29 +171,62 @@ function insightsPage(_ctx: ServiceContext, todos: Todo[]): PageDocument {
   return { blockVersion: "v1", title: "Insights", blocks };
 }
 
+function todoPage(ctx: ServiceContext, todo: Todo): PageDocument {
+  return {
+    blockVersion: "v1",
+    title: todo.title,
+    subtitle: describe(todo),
+    blocks: [
+      {
+        type: "card",
+        title: todo.title,
+        body: describe(todo),
+        icon: todo.status === "done" ? "check" : "clock",
+        accent:
+          todo.status === "done" ? "success" : todo.priority === "high" ? "danger" : "neutral",
+        actions: [actionFor(todo)],
+      },
+      {
+        type: "list",
+        items: [{ title: "Back to Today", deepLink: pagePath(ctx, "today") }],
+      },
+    ],
+  };
+}
+
 /* ---------------------------------------------------------------- getPage */
 
 export async function getPage(pageId: string, ctx: ServiceContext): Promise<PageDocument> {
   const todos = await ctx.repo.list(ctx.email);
-  const doc = pageId === "insights" ? insightsPage(ctx, todos) : todayPage(ctx, todos);
-  // Validate before returning — the contract is the certification surface.
+  let doc: PageDocument;
+  if (pageId.startsWith(TODO_PAGE_PREFIX)) {
+    // Scoped by the caller's own list: another identity's task is not found.
+    const todo = todos.find((t) => t.id === pageId.slice(TODO_PAGE_PREFIX.length));
+    if (!todo) throw new ServiceError("NOT_FOUND", "No such task.");
+    doc = todoPage(ctx, todo);
+  } else {
+    doc = pageId === "insights" ? insightsPage(ctx, todos) : todayPage(ctx, todos);
+  }
+  // Validate before returning: the workspace refuses the whole page otherwise.
   return PageDocument.parse(doc);
 }
 
 /* -------------------------------------------------------------- runAction */
 
-/** `actionId` encodes the verb and target: `complete:t3`, `reopen:t3`, `create`. */
+/** `actionId` encodes the verb and target: `complete--t3`, `reopen--t3`, `create`. */
 export async function runAction(
   actionId: string,
   input: Record<string, string>,
   ctx: ServiceContext,
 ): Promise<ActionResult> {
-  const [verb, target] = actionId.split(":");
+  const at = actionId.indexOf(ACTION_SEPARATOR);
+  const verb = at === -1 ? actionId : actionId.slice(0, at);
+  const target = at === -1 ? undefined : actionId.slice(at + ACTION_SEPARATOR.length);
 
   if (verb === "create") {
     const title = (input.title ?? "").trim();
     if (title.length < 2) {
-      // Surfaced to the shell as a user-safe validation toast.
+      // Surfaced to the shell as a user-safe validation message.
       throw new ServiceError("VALIDATION_ERROR", "Enter a task title (at least 2 characters).");
     }
     const created: CreateTodoInput = {
@@ -297,7 +234,7 @@ export async function runAction(
       priority: (input.priority as CreateTodoInput["priority"]) ?? "medium",
     };
     await ctx.repo.create(ctx.email, created);
-    return ActionResult.parse({ result: "ok", refresh: true, toast: "Task added" });
+    return ActionResult.parse({ ok: true, refresh: true, message: "Task added" });
   }
 
   if (verb === "complete" || verb === "reopen") {
@@ -315,9 +252,9 @@ export async function runAction(
       throw error;
     }
     return ActionResult.parse({
-      result: "ok",
+      ok: true,
       refresh: true,
-      toast: verb === "complete" ? "Marked complete" : "Reopened",
+      message: verb === "complete" ? "Marked complete" : "Reopened",
     });
   }
 
