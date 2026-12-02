@@ -48,8 +48,8 @@ export function SduiTodoApp() {
       if (!repo) return;
       try {
         const result = await runAction(actionId, input, contextFrom(DEMO_EMAIL, repo));
-        if (result.toast) {
-          setToast(result.toast);
+        if (result.message) {
+          setToast(result.message);
           window.setTimeout(() => setToast(null), 2000);
         }
         if (result.refresh) await refresh();
@@ -60,6 +60,13 @@ export function SduiTodoApp() {
     },
     [repo, refresh],
   );
+
+  // A list row's deepLink names one of this app's pages as `/svc/<slug>/<page
+  // id>`. The workspace routes it; the preview opens that page itself.
+  const onNavigate = useCallback((deepLink: string) => {
+    const match = /^\/svc\/[^/?#]+\/([^/?#]+)/.exec(deepLink);
+    if (match) setActivePage(decodeURIComponent(match[1]!));
+  }, []);
 
   return (
     <div className="mx-auto flex max-w-4xl gap-6 p-6">
@@ -87,7 +94,7 @@ export function SduiTodoApp() {
 
       <main className="min-w-0 flex-1">
         {doc ? (
-          <BlockRenderer page={doc} onAction={onAction} />
+          <BlockRenderer page={doc} onAction={onAction} onNavigate={onNavigate} />
         ) : (
           <p className="text-sm text-[var(--ink-muted)]">Loading…</p>
         )}

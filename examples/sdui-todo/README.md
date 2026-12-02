@@ -4,11 +4,11 @@ A tiny, runnable demonstration of the workspace's **server-driven UI (SDUI)**
 model: your service ships **no frontend**, and the workspace renders its UI
 from structured block JSON.
 
-The product here is a to-do list. It exercises every block type (headings,
-paragraphs, stats, tabs, a bar chart, a donut chart, a table, an add-task form,
-badges, and buttons with confirmations), so you can see exactly how rich an
-interface the contract can express without your service owning any React, CSS
-or HTML.
+The product here is a to-do list. It uses the workspace's block types
+(headings, paragraphs, stats, a card, a table, an add-task form, lists whose
+rows link to a page per task, and buttons), so you can see what the contract
+expresses without your service owning any React, CSS or HTML. Everything it
+emits is accepted by XRAY Workspace as it runs today, and a test holds it there.
 
 ```bash
 npm run start:sdui            # http://localhost:4801
@@ -47,7 +47,7 @@ a different service and it draws that product instead. That is the whole idea.
 | `todo-repository.ts`         | Data layer: an upstream-API adapter **and** a seed fallback behind one interface                 |
 | `todo-service.ts`            | The headless service: produces `PageDocument`s and handles actions                               |
 | `todo-contract.test.ts`      | Holds the tenancy rule and parity with the workspace mechanically                                |
-| `renderer/BlockRenderer.tsx` | A self-contained renderer (React, recharts, lucide) that draws documents the way the shell does  |
+| `renderer/BlockRenderer.tsx` | A self-contained renderer (React, lucide) that draws documents the way the shell does            |
 | `SduiTodoApp.tsx`            | A demo harness standing in for the shell (sub-nav, fetch, action round trip)                     |
 
 `server.mjs` has zero dependencies and is what you register. The `.ts` files
@@ -55,18 +55,46 @@ are the same service written as typed modules, for reading and copying.
 
 ## Block vocabulary
 
-`v1 = content + actions` is the decided core. Blocks marked **proposed** are
-governed extensions this sample uses to show charts, tabs and stat groups;
-they ship only after block-vocabulary review.
+The workspace accepts nine block types and nothing else. It validates every
+page on the way through and refuses the **whole page** if one field is off, so
+`blocks.ts` allows exactly what it does:
 
-| Core (v1)                                                              | Proposed (governed extension)                |
-| ---------------------------------------------------------------------- | -------------------------------------------- |
-| `heading` `text` `stat` `list` `table` `card` `media` `form` `actions` | `divider` `statGroup` `badge` `tabs` `chart` |
+| Block     | Fields                                                                                 |
+| --------- | -------------------------------------------------------------------------------------- |
+| `heading` | `text`, `level` (2 or 3)                                                               |
+| `text`    | `md` (bold, italic and links; no raw HTML)                                             |
+| `stat`    | `label`, `value`, optional `trend` (`up` `down` `flat`) and `emphasis`                 |
+| `table`   | `columns` (`key`, `label`), `rows`, optional `rowActions`                              |
+| `list`    | `items`: `title`, optional `body`, `deepLink`, `actions`. An empty list is fine.       |
+| `card`    | `title`, optional `body`, `icon`, `accent`, `actions`                                  |
+| `media`   | `url` (https, on your registered origin), `alt`                                        |
+| `form`    | `fields` (`name`, `label`, `type`, optional `required`, `options`), `submit`           |
+| `actions` | `buttons`, at least one                                                                |
 
-Styling is **tokens only**: a block picks a semantic `accent` / `tone` / `icon`
-/ `emphasis` from a fixed allowlist, and the shell owns every real style rule.
+The rules partners have tripped on:
+
+- **Buttons** (`actions`, `submit`, `rowActions`, `buttons`) need a `style`:
+  `primary`, `secondary` or `danger`. An action `id` may contain only letters,
+  digits, `-` and `_`, because it becomes part of a URL path. Join a verb and a
+  target as `complete--t3`, not `complete:t3`.
+- **Card `accent`** is one of `neutral` `brand` `success` `warning` `danger`
+  `info`. **`icon`** is one of the 22 names in `blocks.ts`.
+- **A list row's `deepLink`** makes its text a link. To open another of your
+  pages use `/svc/<your slug>/<page id>`. The page id does not need to be in
+  your page list, so a detail page per record works (this sample's
+  `todo-<id>`).
+- **Every text field except `md` is plain text**: anything that opens a tag
+  refuses the page.
+
+Styling is **tokens only**: a block picks a semantic `accent` / `icon` /
+`emphasis` from a fixed allowlist, and the shell owns every real style rule.
 So dark mode, accessibility and re-brands apply automatically, and no
 third-party CSS ever enters the workspace origin.
+
+When the workspace refuses a page, your organization (and XRAY's platform
+admins) see why in place of it, down to the field:
+`The service returned an invalid page (schema: blocks.2.accent: …)`. Other
+organizations see only that the page was invalid.
 
 A page document's `title` is the page's name, and the workspace shows it in its
 top bar. `subtitle` is one plain line on what the page is for, shown right
@@ -98,6 +126,14 @@ documents the workspace will refuse. So `todo-contract.test.ts` checks
 - **Deep links.** `DeepLink` accepts and refuses exactly what the workspace's
   `deepLinkSchema` does: workspace-relative paths yes; protocol-relative,
   backslash, control-character and scheme tricks no.
+- **Whole pages.** For every page document in `sdui.blocks.pages` (the cases
+  above, among others), `PageDocument` gives the workspace's verdict. The one
+  exception is a `media` URL on the wrong origin: `blocks.ts` cannot know your
+  registered origin, so check that yourself.
+- **Tokens.** The accent, icon and field-type lists equal the workspace's.
+- **This sample's own pages.** Every page `todo-service.ts` serves, including
+  the per-task page its list rows link to, parses, and every action id fits
+  the workspace's pattern.
 - **Markdown.** `SafeMarkdown` refuses raw HTML and caps length at the
   workspace's ceiling. It deliberately does **not** reproduce the workspace's
   link scanner (see the note in `blocks.ts`), and a test pins that gap so it
