@@ -45,7 +45,7 @@ import { parseExampleConfig } from "./config.mjs";
 import { isRealTenant, normalizeEmail, verifyIdentityToken } from "./identity-token.mjs";
 import { authorizeRequest } from "./authorize.mjs";
 import { createStore } from "./store.mjs";
-import { themeFromSearch } from "./public/protocol.mjs";
+import { EMBED_V2_FEATURES_WANTED, themeFromSearch } from "./public/protocol.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MAX_BODY_BYTES = 8 * 1024;
@@ -248,7 +248,11 @@ export function buildManifest(config) {
       events: false,
       // The path the reviewer ticks when approving the embed. Must be the
       // path whose CSP names the workspace in frame-ancestors.
-      embed: { path: "/embed" },
+      //
+      // `protocol`: embed protocol v2 (opt-in). The workspace grants a feature
+      // only when this APPROVED manifest declares it, so adding one is a
+      // listing change a reviewer sees. Same list as EMBED_V2_FEATURES_WANTED.
+      embed: { path: "/embed", protocol: { version: 2, features: [...EMBED_V2_FEATURES_WANTED] } },
       // Every service serves search, so the workspace's ⌘K finds its records.
       // `GET /api/v1/search` below; certification probes it.
       search: true,

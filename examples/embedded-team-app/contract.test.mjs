@@ -19,12 +19,23 @@ import Ajv2020 from "ajv/dist/2020.js";
 
 import { MAX_TOKEN_TTL_SECONDS, WORKSPACE_TOKEN_ISSUER, verifyIdentityToken } from "./identity-token.mjs";
 import {
+  ACTION_ID_PATTERN,
+  APPEARANCE_VALUES,
   EMBED_MESSAGE,
+  EMBED_V2_FEATURES_WANTED,
+  EMBED_V2_MESSAGE,
+  LABEL_MAX,
   THEME_COLOR_PATTERN,
   THEME_FONT_ALLOWLIST,
   THEME_RADIUS_PATTERN,
   THEME_TOKEN_NAMES,
+  THEME_V2_EXTRA_TOKEN_NAMES,
+  THEME_V2_FONT_ALLOWLIST,
+  TOAST_KINDS,
+  TOAST_TEXT_MAX,
+  acceptAppearanceMessage,
   acceptThemeMessage,
+  acceptThemeMessageV2,
   acceptTokenMessage,
   readyMessage,
 } from "./public/protocol.mjs";
@@ -119,4 +130,58 @@ test("the manifest passes the Workspace's registration schema", () => {
   assert.equal(manifest.capabilities.embed?.path, "/embed");
   assert.equal(manifest.capabilities.search, true);
   assert.equal(manifest.capabilities.merge, true);
+  assert.deepEqual(manifest.capabilities.embed?.protocol, {
+    version: embed.v2.version,
+    features: [...EMBED_V2_FEATURES_WANTED],
+  });
+});
+
+// ── embed protocol v2 ───────────────────────────────────────────────────────
+
+test("the v2 message names are the Workspace's", () => {
+  assert.deepEqual({ ...EMBED_V2_MESSAGE }, embed.v2.messages);
+});
+
+test("every v2 feature this app asks for is one the Workspace knows", () => {
+  for (const feature of EMBED_V2_FEATURES_WANTED) assert.ok(embed.v2.features.includes(feature));
+});
+
+test("the v2 limits and vocabularies are the Workspace's", () => {
+  assert.equal(TOAST_TEXT_MAX, embed.v2.limits.toastText);
+  assert.equal(LABEL_MAX, embed.v2.limits.label);
+  assert.deepEqual([...TOAST_KINDS], embed.v2.toastKinds);
+  assert.equal(ACTION_ID_PATTERN.source, embed.v2.actionIdPattern);
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(APPEARANCE_VALUES).map(([k, v]) => [k, [...v]])),
+    embed.v2.appearance.values,
+  );
+  assert.deepEqual([...THEME_TOKEN_NAMES, ...THEME_V2_EXTRA_TOKEN_NAMES], embed.v2.theme.tokens);
+  assert.ok(THEME_V2_FONT_ALLOWLIST.body.includes(embed.v2.theme.fonts.body));
+  assert.ok(THEME_V2_FONT_ALLOWLIST.heading.includes(embed.v2.theme.fonts.heading));
+});
+
+for (const mode of ["light", "dark"]) {
+  test(`the Workspace's real ${mode} v2 theme message is accepted whole`, () => {
+    const parentWindow = {};
+    const verdict = acceptThemeMessageV2(
+      { origin: WORKSPACE, source: parentWindow, data: embed.v2.theme.sampleMessages[mode] },
+      { expectedOrigin: WORKSPACE, parentWindow, selfWindow: {} },
+    );
+    assert.equal(verdict.ok, true, JSON.stringify(verdict));
+    if (!verdict.ok) return;
+    assert.equal(Object.keys(verdict.theme.tokens).length, embed.v2.theme.tokens.length);
+  });
+}
+
+test("a Workspace appearance message is accepted", () => {
+  const parentWindow = {};
+  const verdict = acceptAppearanceMessage(
+    {
+      origin: WORKSPACE,
+      source: parentWindow,
+      data: { type: embed.v2.messages.appearance, appearance: embed.v2.appearance.defaults },
+    },
+    { expectedOrigin: WORKSPACE, parentWindow, selfWindow: {} },
+  );
+  assert.equal(verdict.ok, true, JSON.stringify(verdict));
 });

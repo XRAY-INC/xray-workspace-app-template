@@ -285,3 +285,20 @@ li.is-linked {
   outline-offset: 2px;
   border-radius: 6px;
 }
+
+/* Embed protocol v2 `appearance`: the member's reading settings, set by
+   app.mjs as data attributes on <html> (from the frame URL, then the
+   workspace's `xray:embed:appearance`). This example honours motion and
+   contrast; it self-hosts neither OpenDyslexic nor Atkinson, so `font` keeps
+   its own stack. An app that ships them maps the NAME to its own @font-face. */
+:root[data-motion="reduce"] #signed-in:not([hidden]),
+:root[data-motion="reduce"] #signed-in:not([hidden])::before {
+  animation: none;
+}
+:root[data-motion="reduce"] #signed-in:not([hidden])::before {
+  content: none;
+}
+:root[data-contrast="high"] {
+  --muted: var(--ink);
+  --line: var(--ink);
+}

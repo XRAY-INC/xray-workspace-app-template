@@ -11,6 +11,17 @@ import http from "node:http";
 import { after, describe, test } from "node:test";
 
 import {
+  EMBED_V2_MESSAGE,
+  acceptAppearanceMessage,
+  acceptProtocolMessage,
+  acceptThemeMessageV2,
+  acceptToastActionMessage,
+  announceMessage,
+  appearanceFromSearch,
+  dismissToastMessage,
+  paintedMessage,
+  plainText,
+  toastMessage,
   THEME_COLOR_PATTERN,
   THEME_TOKEN_NAMES,
   acceptThemeMessage,
@@ -156,6 +167,115 @@ describe("the theme handoff (protocol v1) is validated as strictly as the token"
     for (const search of ["", "?theme=", "?theme=Dark", "?theme=blue", "?theme=%3Cscript%3E"]) {
       assert.equal(themeFromSearch(search), null, search);
     }
+  });
+});
+
+describe("embed protocol v2 is opt-in and as strict as v1", () => {
+  const WS = "https://ws.example";
+  const parent = {};
+  const ctx = { expectedOrigin: WS, parentWindow: parent, selfWindow: {} };
+  const from = (data, overrides = {}) => ({ origin: WS, source: parent, data, ...overrides });
+
+  test("we announce v2 with what we use, and say when we have painted", () => {
+    assert.deepEqual(announceMessage(), {
+      type: EMBED_MESSAGE.ready,
+      version: 2,
+      features: ["cover", "appearance", "toasts"],
+    });
+    assert.deepEqual(paintedMessage(), { type: EMBED_MESSAGE.ready, version: 2, painted: true });
+  });
+
+  test("the protocol answer is taken only from the workspace parent", () => {
+    const answer = { type: EMBED_V2_MESSAGE.protocol, version: 2, features: ["cover", "toasts"] };
+    assert.deepEqual(acceptProtocolMessage(from(answer), ctx), {
+      ok: true,
+      version: 2,
+      features: ["cover", "toasts"],
+    });
+    assert.equal(
+      acceptProtocolMessage(from(answer, { origin: "https://evil.example" }), ctx).reason,
+      "origin",
+    );
+    assert.equal(acceptProtocolMessage(from(answer, { source: {} }), ctx).reason, "source");
+    assert.equal(acceptProtocolMessage(from({ ...answer, version: 3 }), ctx).reason, "version");
+  });
+
+  test("a feature we did not ask for is dropped from the answer, never used", () => {
+    const answer = {
+      type: EMBED_V2_MESSAGE.protocol,
+      version: 2,
+      features: ["toasts", "actions", 7],
+    };
+    assert.deepEqual(acceptProtocolMessage(from(answer), ctx).features, ["toasts"]);
+  });
+
+  test("a v2 theme needs v2's fonts; v1's fonts are refused", () => {
+    const theme = {
+      type: EMBED_MESSAGE.theme,
+      version: 2,
+      mode: "dark",
+      tokens: { background: "hsl(213 47% 7%)", success: "hsl(158 60% 48%)" },
+      radius: "0.75rem",
+      fonts: { body: "Figtree", heading: "Urbanist" },
+    };
+    assert.equal(acceptThemeMessageV2(from(theme), ctx).ok, true);
+    const swapped = { ...theme, fonts: { body: "Urbanist", heading: "Figtree" } };
+    assert.equal(acceptThemeMessageV2(from(swapped), ctx).reason, "fonts");
+    const smuggled = { ...theme, tokens: { success: "red;background:url(x)" } };
+    assert.equal(acceptThemeMessageV2(from(smuggled), ctx).reason, "color");
+  });
+
+  test("appearance takes only known values, all four, nothing else", () => {
+    const good = { font: "atkinson", contrast: "high", tint: "none", motion: "reduce" };
+    const message = { type: EMBED_V2_MESSAGE.appearance, appearance: good };
+    assert.deepEqual(acceptAppearanceMessage(from(message), ctx), { ok: true, appearance: good });
+    for (const bad of [
+      { ...good, font: "Comic Sans" },
+      { font: "atkinson" },
+      { ...good, colour: "red" },
+    ]) {
+      assert.equal(acceptAppearanceMessage(from({ ...message, appearance: bad }), ctx).ok, false);
+    }
+    assert.deepEqual(appearanceFromSearch("?font=atkinson&motion=reduce&tint=%3Cscript%3E"), {
+      font: "atkinson",
+      contrast: "default",
+      tint: "none",
+      motion: "reduce",
+    });
+  });
+
+  test("a toast the workspace would refuse is never sent", () => {
+    assert.deepEqual(toastMessage({ id: "saved-42", kind: "success", text: "Decision recorded" }), {
+      type: EMBED_V2_MESSAGE.toast,
+      id: "saved-42",
+      kind: "success",
+      text: "Decision recorded",
+    });
+    for (const bad of [
+      { id: "Saved", kind: "success", text: "x" },
+      { id: "a", kind: "loud", text: "x" },
+      { id: "a", kind: "info", text: "x".repeat(141) },
+      { id: "a", kind: "info", text: "see https://evil.example" },
+      { id: "a", kind: "info", text: "two\nlines" },
+      { id: "a", kind: "info", text: "A\u202eB" },
+      { id: "a", kind: "info", text: "A", action: { label: "x".repeat(25) } },
+    ]) {
+      assert.equal(toastMessage(bad), null, JSON.stringify(bad));
+    }
+    assert.deepEqual(dismissToastMessage("saved-42"), {
+      type: EMBED_V2_MESSAGE.toast,
+      id: "saved-42",
+      dismiss: true,
+    });
+    assert.equal(plainText("  Undo  ", 24), "Undo");
+    assert.equal(plainText("U\u200bndo", 24), null);
+  });
+
+  test("a toast action is taken only from the workspace parent, by id", () => {
+    const pressed = { type: EMBED_V2_MESSAGE.toastAction, id: "saved-42" };
+    assert.deepEqual(acceptToastActionMessage(from(pressed), ctx), { ok: true, id: "saved-42" });
+    assert.equal(acceptToastActionMessage(from(pressed, { source: {} }), ctx).ok, false);
+    assert.equal(acceptToastActionMessage(from({ ...pressed, extra: 1 }), ctx).ok, false);
   });
 });
 

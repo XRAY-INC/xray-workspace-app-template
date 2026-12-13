@@ -144,6 +144,184 @@
           }
         }
       }
+    },
+    "v2": {
+      "version": 2,
+      "messages": {
+        "protocol": "xray:embed:protocol",
+        "leaving": "xray:embed:leaving",
+        "covered": "xray:embed:covered",
+        "loading": "xray:embed:loading",
+        "appearance": "xray:embed:appearance",
+        "shortcut": "xray:embed:shortcut",
+        "scrim": "xray:embed:scrim",
+        "scrimDismiss": "xray:embed:scrim-dismiss",
+        "bar": "xray:embed:bar",
+        "back": "xray:embed:back",
+        "actions": "xray:embed:actions",
+        "action": "xray:embed:action",
+        "toast": "xray:embed:toast",
+        "toastAction": "xray:embed:toast-action"
+      },
+      "features": [
+        "cover",
+        "appearance",
+        "shortcut",
+        "scrim",
+        "back",
+        "actions",
+        "toasts",
+        "own-bottom-bar"
+      ],
+      "actionIdPattern": "^[a-z0-9][a-z0-9._-]{0,39}$",
+      "toastKinds": [
+        "info",
+        "success",
+        "warning",
+        "error"
+      ],
+      "limits": {
+        "features": 16,
+        "keys": 8,
+        "perSecond": 60,
+        "rejects": 100,
+        "label": 24,
+        "toastText": 140,
+        "toastsShown": 3,
+        "toastMessages": 6,
+        "toastWindowMs": 30000,
+        "barItems": 5,
+        "groupedItems": 12,
+        "primary": 3,
+        "groups": 4,
+        "badge": 999
+      },
+      "theme": {
+        "version": 2,
+        "tokens": [
+          "background",
+          "foreground",
+          "card",
+          "cardForeground",
+          "popover",
+          "popoverForeground",
+          "primary",
+          "primaryForeground",
+          "secondary",
+          "secondaryForeground",
+          "muted",
+          "mutedForeground",
+          "accent",
+          "accentForeground",
+          "destructive",
+          "destructiveForeground",
+          "border",
+          "input",
+          "ring",
+          "success",
+          "warning"
+        ],
+        "fonts": {
+          "body": "Figtree",
+          "heading": "Urbanist"
+        },
+        "sampleMessages": {
+          "light": {
+            "type": "xray:embed:theme",
+            "version": 2,
+            "mode": "light",
+            "tokens": {
+              "background": "hsl(40 100% 97%)",
+              "foreground": "hsl(213 53% 12%)",
+              "card": "hsl(0 0% 100%)",
+              "cardForeground": "hsl(213 53% 12%)",
+              "popover": "hsl(0 0% 100%)",
+              "popoverForeground": "hsl(213 53% 12%)",
+              "primary": "hsl(213 53% 12%)",
+              "primaryForeground": "hsl(40 100% 97%)",
+              "secondary": "hsl(40 13% 86%)",
+              "secondaryForeground": "hsl(213 53% 12%)",
+              "muted": "hsl(40 13% 92%)",
+              "mutedForeground": "hsl(210 6% 41%)",
+              "accent": "hsl(40 13% 86%)",
+              "accentForeground": "hsl(213 53% 12%)",
+              "destructive": "hsl(5 90% 62%)",
+              "destructiveForeground": "hsl(40 100% 97%)",
+              "border": "hsl(40 13% 86%)",
+              "input": "hsl(40 13% 86%)",
+              "ring": "hsl(210 72% 40%)",
+              "success": "hsl(158 64% 42%)",
+              "warning": "hsl(38 92% 50%)"
+            },
+            "radius": "0.75rem",
+            "fonts": {
+              "body": "Figtree",
+              "heading": "Urbanist"
+            }
+          },
+          "dark": {
+            "type": "xray:embed:theme",
+            "version": 2,
+            "mode": "dark",
+            "tokens": {
+              "background": "hsl(213 47% 7%)",
+              "foreground": "hsl(40 30% 94%)",
+              "card": "hsl(213 40% 11%)",
+              "cardForeground": "hsl(40 30% 94%)",
+              "popover": "hsl(213 42% 10%)",
+              "popoverForeground": "hsl(40 30% 94%)",
+              "primary": "hsl(40 30% 92%)",
+              "primaryForeground": "hsl(213 53% 12%)",
+              "secondary": "hsl(213 32% 16%)",
+              "secondaryForeground": "hsl(40 30% 94%)",
+              "muted": "hsl(213 30% 15%)",
+              "mutedForeground": "hsl(210 14% 66%)",
+              "accent": "hsl(213 34% 18%)",
+              "accentForeground": "hsl(40 30% 94%)",
+              "destructive": "hsl(5 90% 62%)",
+              "destructiveForeground": "hsl(40 100% 97%)",
+              "border": "hsl(213 28% 20%)",
+              "input": "hsl(213 28% 20%)",
+              "ring": "hsl(210 72% 40%)",
+              "success": "hsl(158 60% 48%)",
+              "warning": "hsl(38 92% 56%)"
+            },
+            "radius": "0.75rem",
+            "fonts": {
+              "body": "Figtree",
+              "heading": "Urbanist"
+            }
+          }
+        }
+      },
+      "appearance": {
+        "values": {
+          "font": [
+            "default",
+            "opendyslexic",
+            "atkinson"
+          ],
+          "contrast": [
+            "default",
+            "high"
+          ],
+          "tint": [
+            "none",
+            "warm",
+            "cool"
+          ],
+          "motion": [
+            "system",
+            "reduce"
+          ]
+        },
+        "defaults": {
+          "font": "default",
+          "contrast": "default",
+          "tint": "none",
+          "motion": "system"
+        }
+      }
     }
   },
   "sdui": {

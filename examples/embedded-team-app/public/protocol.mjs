@@ -9,6 +9,11 @@
  * Mirrors the Workspace's embed protocol (checked against its real messages:
  * `contract.test.mjs`). The host is the Workspace's embed frame: it listens
  * for our `ready`, mints a short-lived identity token, and posts it back targeted at our origin.
+ *
+ * Two versions live here. v1 (the token, the theme, `navigate`) works with
+ * every workspace. v2 (the bottom half of this file) is opt-in: declared in
+ * the manifest, announced in `ready`, and used only for what the workspace's
+ * `xray:embed:protocol` answer grants (docs/contract.md, "Embed protocol v2").
  */
 
 export const EMBED_MESSAGE = Object.freeze({
@@ -248,4 +253,294 @@ export function acceptThemeMessage(event, ctx) {
       fonts: { body: fonts.body, heading: fonts.heading },
     },
   };
+}
+
+// ── embed protocol v2 ───────────────────────────────────────────────────────
+//
+// v2 lets the app use the workspace's own chrome instead of drawing its own:
+// one loader for the first paint and the cover between pages (`cover`), the
+// member's reading settings (`appearance`), and the workspace's toasts
+// (`toasts`). The workspace also serves `shortcut`, `scrim`, `back` and
+// `actions`; this example does not use them, and the message names are here
+// so the contract test can hold them to the workspace's.
+//
+// The order is fixed:
+//   1. the manifest declares `capabilities.embed.protocol { version: 2, features }`
+//      (a reviewed listing change);
+//   2. our first `ready` announces `{ version: 2, features }`;
+//   3. the workspace answers `xray:embed:protocol { version: 2, features }`
+//      BEFORE its theme, then the v2 theme, `appearance` and the token. The
+//      answer's `features` is what we may use; nothing else.
+//   4. once our first screen is drawn we post `ready { version: 2, painted: true }`,
+//      which lifts the workspace's loader.
+// A v1 workspace sends its theme with `version: 1` and no `protocol` before
+// it: keep your own chrome then. No timer is needed for that.
+
+export const EMBED_PROTOCOL_VERSION = 2;
+
+export const EMBED_V2_MESSAGE = Object.freeze({
+  protocol: "xray:embed:protocol",
+  leaving: "xray:embed:leaving",
+  covered: "xray:embed:covered",
+  loading: "xray:embed:loading",
+  appearance: "xray:embed:appearance",
+  shortcut: "xray:embed:shortcut",
+  scrim: "xray:embed:scrim",
+  scrimDismiss: "xray:embed:scrim-dismiss",
+  bar: "xray:embed:bar",
+  back: "xray:embed:back",
+  actions: "xray:embed:actions",
+  action: "xray:embed:action",
+  toast: "xray:embed:toast",
+  toastAction: "xray:embed:toast-action",
+});
+
+/**
+ * What this example asks for. The same list is in its manifest
+ * (`server.mjs`): the workspace grants only what the APPROVED manifest
+ * declares, whatever a frame asks for.
+ */
+export const EMBED_V2_FEATURES_WANTED = Object.freeze(["cover", "appearance", "toasts"]);
+
+/** The first `ready` of a v2 app: the announce. */
+export function announceMessage(features = EMBED_V2_FEATURES_WANTED) {
+  return { type: EMBED_MESSAGE.ready, version: EMBED_PROTOCOL_VERSION, features: [...features] };
+}
+
+/** Our screen is drawn: lift the workspace's loader (the first one, or a page change's cover). */
+export function paintedMessage() {
+  return { type: EMBED_MESSAGE.ready, version: EMBED_PROTOCOL_VERSION, painted: true };
+}
+
+/** `cover`: we are about to change page. Wait for `covered` (or 600 ms), then swap. */
+export function leavingMessage() {
+  return { type: EMBED_V2_MESSAGE.leaving };
+}
+
+/** `cover`: the new page is fetching; the workspace shows its loader until `painted`. */
+export function loadingMessage() {
+  return { type: EMBED_V2_MESSAGE.loading };
+}
+
+/** The same sender checks as the token, for every message the host sends. */
+function fromHost(event, ctx) {
+  const { expectedOrigin, parentWindow, selfWindow } = ctx ?? {};
+  if (typeof expectedOrigin !== "string" || expectedOrigin.length === 0) {
+    return "no_expected_origin";
+  }
+  if (!parentWindow || parentWindow === selfWindow) return "not_framed";
+  if (!event || typeof event !== "object") return "shape";
+  if (event.origin !== expectedOrigin) return "origin";
+  if (event.source !== parentWindow) return "source";
+  if (!isPlainObject(event.data)) return "shape";
+  return null;
+}
+
+/**
+ * `xray:embed:protocol`: what the workspace granted. Feature names we do not
+ * know are dropped, not an error, so a newer workspace never breaks us.
+ *
+ * @returns {{ok: true, version: number, features: string[]} | {ok: false, reason: string}}
+ */
+export function acceptProtocolMessage(event, ctx) {
+  const sender = fromHost(event, ctx);
+  if (sender) return deny(sender);
+  const data = event.data;
+  if (data.type !== EMBED_V2_MESSAGE.protocol) return deny("type");
+  if (data.version !== EMBED_PROTOCOL_VERSION) return deny("version");
+  if (!Array.isArray(data.features)) return deny("shape");
+  const known = new Set(EMBED_V2_FEATURES_WANTED);
+  const features = data.features.filter((name) => typeof name === "string" && known.has(name));
+  return { ok: true, version: data.version, features: [...new Set(features)] };
+}
+
+/** `xray:embed:covered`: the cover is down, swap the page now. */
+export function acceptCoveredMessage(event, ctx) {
+  const sender = fromHost(event, ctx);
+  if (sender) return deny(sender);
+  return event.data.type === EMBED_V2_MESSAGE.covered ? { ok: true } : deny("type");
+}
+
+/** The v2 theme's extra tokens: status colours for success and warning states. */
+export const THEME_V2_EXTRA_TOKEN_NAMES = Object.freeze(["success", "warning"]);
+
+/**
+ * v2's font roles, corrected (v1 named them the wrong way round). Applied
+ * only by name from this list, like v1's.
+ */
+export const THEME_V2_FONT_ALLOWLIST = Object.freeze({
+  body: Object.freeze(["Figtree"]),
+  heading: Object.freeze(["Urbanist"]),
+});
+
+/**
+ * A v2 theme (`version: 2`): v1's rules, plus the extra tokens and the
+ * corrected fonts. `acceptThemeMessage` above stays v1's, so a v1 app is
+ * unchanged.
+ */
+export function acceptThemeMessageV2(event, ctx) {
+  const sender = fromHost(event, ctx);
+  if (sender) return deny(sender);
+  const data = event.data;
+  if (data.type !== EMBED_MESSAGE.theme) return deny("type");
+  if (data.version !== EMBED_PROTOCOL_VERSION) return deny("version");
+  if (!onlyKeys(data, THEME_KEYS)) return deny("shape");
+  if (data.mode !== "light" && data.mode !== "dark") return deny("mode");
+  const names = [...THEME_TOKEN_NAMES, ...THEME_V2_EXTRA_TOKEN_NAMES];
+  if (!isPlainObject(data.tokens) || !onlyKeys(data.tokens, names)) return deny("tokens");
+  const tokens = {};
+  for (const [name, value] of Object.entries(data.tokens)) {
+    if (typeof value !== "string" || !THEME_COLOR_PATTERN.test(value)) return deny("color");
+    tokens[name] = value;
+  }
+  if (typeof data.radius !== "string" || !THEME_RADIUS_PATTERN.test(data.radius)) {
+    return deny("radius");
+  }
+  const fonts = data.fonts;
+  if (!isPlainObject(fonts) || !onlyKeys(fonts, ["body", "heading"])) return deny("fonts");
+  if (
+    !THEME_V2_FONT_ALLOWLIST.body.includes(fonts.body) ||
+    !THEME_V2_FONT_ALLOWLIST.heading.includes(fonts.heading)
+  ) {
+    return deny("fonts");
+  }
+  return {
+    ok: true,
+    theme: { mode: data.mode, tokens, radius: data.radius, fonts: { ...fonts } },
+  };
+}
+
+/** The member's reading settings: every value the workspace can send, default first. */
+export const APPEARANCE_VALUES = Object.freeze({
+  font: Object.freeze(["default", "opendyslexic", "atkinson"]),
+  contrast: Object.freeze(["default", "high"]),
+  tint: Object.freeze(["none", "warm", "cool"]),
+  motion: Object.freeze(["system", "reduce"]),
+});
+
+function appearanceFrom(read) {
+  const out = {};
+  for (const [key, values] of Object.entries(APPEARANCE_VALUES)) {
+    const value = read(key);
+    out[key] = values.includes(value) ? value : values[0];
+  }
+  return out;
+}
+
+/**
+ * `appearance` for the FIRST paint: the workspace puts the choices that are
+ * not the default on the frame URL (`?font=atkinson&motion=reduce`), only for
+ * an app whose approved manifest declares `appearance`. Anything unknown is
+ * the default.
+ */
+export function appearanceFromSearch(search) {
+  let params;
+  try {
+    params = new URLSearchParams(search);
+  } catch {
+    params = new URLSearchParams();
+  }
+  return appearanceFrom((key) => params.get(key));
+}
+
+/**
+ * `xray:embed:appearance { appearance: { font, contrast, tint, motion } }`,
+ * posted after the theme and again whenever the member changes a setting.
+ * Strict: all four keys, known values only, nothing else.
+ */
+export function acceptAppearanceMessage(event, ctx) {
+  const sender = fromHost(event, ctx);
+  if (sender) return deny(sender);
+  const data = event.data;
+  if (data.type !== EMBED_V2_MESSAGE.appearance) return deny("type");
+  if (!onlyKeys(data, ["type", "appearance"]) || !isPlainObject(data.appearance)) {
+    return deny("shape");
+  }
+  const raw = data.appearance;
+  const keys = Object.keys(APPEARANCE_VALUES);
+  if (!onlyKeys(raw, keys) || keys.some((key) => !APPEARANCE_VALUES[key].includes(raw[key]))) {
+    return deny("value");
+  }
+  return { ok: true, appearance: appearanceFrom((key) => raw[key]) };
+}
+
+// The limits the workspace enforces. A message that breaks one is ignored
+// WHOLE (and counted against the app), so check before sending.
+
+export const TOAST_KINDS = Object.freeze(["info", "success", "warning", "error"]);
+export const TOAST_TEXT_MAX = 140;
+export const LABEL_MAX = 24;
+export const ACTION_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,39}$/;
+
+function forbiddenUnit(code) {
+  return (
+    code <= 0x1f ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2066 && code <= 0x2069) ||
+    (code >= 0x200b && code <= 0x200d) ||
+    code === 0xfeff
+  );
+}
+
+/**
+ * The workspace's plain-text rule for every label and toast text: trimmed,
+ * 1 to `max` characters, no control, line-break, bidi or zero-width
+ * character, and no `://` (no URL can pass for workspace text).
+ *
+ * @returns {string | null} the trimmed text, or null when it would be refused
+ */
+export function plainText(raw, max) {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > max) return null;
+  const text = raw.trim();
+  if (text.length === 0 || text.includes("://")) return null;
+  for (let i = 0; i < text.length; i += 1) {
+    if (forbiddenUnit(text.charCodeAt(i))) return null;
+  }
+  return text;
+}
+
+/**
+ * `xray:embed:toast`: shown in the workspace's toaster under this app's
+ * name, for the workspace's own lifetime (an app cannot set one). Posting the
+ * same `id` again replaces it. At most 3 of ours on screen and 6 toast
+ * messages per 30 s count; the rest are dropped.
+ *
+ * @param {{id: string, kind: string, text: string, action?: {label: string}}} toast
+ * @returns {object | null} the message, or null when the workspace would refuse it
+ */
+export function toastMessage({ id, kind, text, action }) {
+  if (typeof id !== "string" || !ACTION_ID_PATTERN.test(id)) return null;
+  if (!TOAST_KINDS.includes(kind)) return null;
+  const body = plainText(text, TOAST_TEXT_MAX);
+  if (body === null) return null;
+  const message = { type: EMBED_V2_MESSAGE.toast, id, kind, text: body };
+  if (action !== undefined) {
+    const label = plainText(action?.label, LABEL_MAX);
+    if (label === null) return null;
+    message.action = { label };
+  }
+  return message;
+}
+
+/** Close one of our toasts early. */
+export function dismissToastMessage(id) {
+  return ACTION_ID_PATTERN.test(id) ? { type: EMBED_V2_MESSAGE.toast, id, dismiss: true } : null;
+}
+
+/**
+ * `xray:embed:toast-action { id }`: the member pressed a toast's action. The
+ * workspace has already closed the toast; it does nothing else. An id we did
+ * not send is ignored by the caller.
+ */
+export function acceptToastActionMessage(event, ctx) {
+  const sender = fromHost(event, ctx);
+  if (sender) return deny(sender);
+  const data = event.data;
+  if (data.type !== EMBED_V2_MESSAGE.toastAction) return deny("type");
+  if (!onlyKeys(data, ["type", "id"]) || typeof data.id !== "string") return deny("shape");
+  if (!ACTION_ID_PATTERN.test(data.id)) return deny("shape");
+  return { ok: true, id: data.id };
 }

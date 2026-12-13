@@ -64,7 +64,9 @@
         "events": false,
         "search": false,
         "searchLookup": false,
-        "merge": false
+        "merge": false,
+        "orgExport": false,
+        "orgOffboard": false
       },
       "type": "object",
       "properties": {
@@ -98,6 +100,29 @@
               "type": "string",
               "maxLength": 200,
               "pattern": "^\\/.*"
+            },
+            "protocol": {
+              "type": "object",
+              "properties": {
+                "version": {
+                  "type": "integer",
+                  "minimum": 2,
+                  "maximum": 99
+                },
+                "features": {
+                  "default": [],
+                  "maxItems": 16,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  }
+                }
+              },
+              "required": [
+                "version"
+              ]
             }
           },
           "required": [
@@ -113,6 +138,14 @@
           "type": "boolean"
         },
         "merge": {
+          "default": false,
+          "type": "boolean"
+        },
+        "orgExport": {
+          "default": false,
+          "type": "boolean"
+        },
+        "orgOffboard": {
           "default": false,
           "type": "boolean"
         }
