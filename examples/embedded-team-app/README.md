@@ -127,6 +127,21 @@ your path and query only, without the workspace's `theme`, and never a token.
 The contract is in
 [`docs/contract.md`](../../docs/contract.md#deep-links-the-workspace-url-follows-your-page).
 
+#### Embed protocol v2: the workspace's loader, settings and toasts
+
+The manifest declares `capabilities.embed.protocol { version: 2, features:
+["cover", "appearance", "toasts"] }` and the first `ready` announces the same
+list (`announceMessage`). The workspace answers `xray:embed:protocol` with
+what it granted, before its theme; `app.mjs` uses only that. Once the first
+screen is drawn (signed in, or the reason it is not) it posts
+`paintedMessage()` once, which lifts the workspace's loader. Appearance
+arrives on the frame URL and then as `xray:embed:appearance`, and is applied
+as `data-font`/`data-contrast`/`data-tint`/`data-motion` on `<html>`. Adding
+or removing a note confirms with the workspace's toast (`toastMessage`), or
+the page's own status line when toasts were not granted. A v1 workspace never
+answers `protocol`, and the page behaves exactly as before. The contract is
+in [`docs/contract.md`](../../docs/contract.md#embed-protocol-v2-opt-in).
+
 ### 2. Identity-token verification — [`identity-token.mjs`](./identity-token.mjs)
 
 Mirrors the workspace's own verifier, and `contract.test.mjs` runs it against

@@ -371,6 +371,44 @@ analytics one page view per page.
 - Optional. Without it, everything works as before; the URL just stays
   `/svc/<your-slug>`.
 
+### Embed protocol v2 (opt-in)
+
+v2 lets a framed app use the workspace's own chrome instead of drawing a
+second copy inside the frame: one loader from the tap to your first paint and
+the workspace's cover between your pages (`cover`), the member's reading
+settings (`appearance`), ⌘K (`shortcut`), one dim over the whole screen for
+your dialogs (`scrim`), the top bar's back arrow (`back`), the phone action
+bar (`actions`) and the workspace's toasts (`toasts`). The full specification,
+every message shape and every limit, is §9 of the workspace's developer guide
+(`docs/FOR-THIRD-PARTY-DEVELOPERS.md`). `contract/workspace-v1.json` carries
+the message names, limits and real v2 theme messages under `embed.v2`, and
+`contract.test.mjs` holds `public/protocol.mjs` to them.
+
+1. **Declare it.** `capabilities.embed.protocol { "version": 2, "features": [...] }`
+   beside `path`. The workspace grants only what your **approved** manifest
+   declares, so adding a feature is a listing change a reviewer sees.
+2. **Announce it** in your first `ready`:
+   `{ "type": "xray:embed:ready", "version": 2, "features": [...] }`.
+3. **Read the answer.** `xray:embed:protocol { version: 2, features }` comes
+   before the theme; its `features` is what you may use. A v1 workspace sends
+   `theme` with `version: 1` and no `protocol` first: keep your own chrome.
+4. **Say when you have painted:**
+   `{ "type": "xray:embed:ready", "version": 2, "painted": true }` lifts the
+   workspace's loader.
+
+Every v2 message is checked for sender, shape (no key the spec does not list),
+feature and rate (60 a second). A message that fails is ignored whole and
+counted against your app, and more than 100 in one document lose you the back
+arrow, action bar, scrim and toasts until your next announce. Labels are 1–24
+characters and toast text 1–140, plain text only (no line break, control,
+bidi or zero-width character, and no `://`). `toastMessage` and `plainText` in
+`public/protocol.mjs` apply the same rules before anything is sent.
+
+The embedded example asks for `cover`, `appearance` and `toasts`: it posts
+`painted` once it has drawn, applies appearance as `data-*` attributes on
+`<html>`, and confirms a saved note with the workspace's toast (falling back
+to its own status line when toasts were not granted).
+
 ---
 
 ## Certification
@@ -389,12 +427,19 @@ What the harness checks, and where the reference apps' tests cover it:
 | `tampered_token_denied`  | a bad signature is refused, even with a matching email hint           |
 | `hint_not_authoritative` | a hint that disagrees with the token is refused                       |
 | `embed_frame_ancestors`  | the embed page's CSP names the workspace in `frame-ancestors`         |
+| `embed_v2_manifest`      | a declared `capabilities.embed.protocol` is well formed (v2 only)     |
 
 The harness probes your **real** handlers with identities indistinguishable
 from real users. Don't build a probe-only code path: a service that behaves for
 the probe and leaks at runtime is exactly what certification exists to catch.
 An authenticated list that comes back empty cannot prove isolation, so it is a
 non-pass, not a green: provision real records before you certify.
+
+`embed_v2_manifest` runs only when your manifest declares an embed protocol. It
+fails on a protocol without `embed.path`, a version that is not an integer of 2
+or more, features that are not a list of 1–40 character names, a repeated name
+or more than 16. A feature name the workspace does not know only warns
+(`embed_v2_unknown_feature`): it is never granted.
 
 ---
 

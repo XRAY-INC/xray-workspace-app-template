@@ -16,14 +16,28 @@
  *     host has gone (the user navigated away from the app's page in the
  *     workspace), nothing answers, and we say so rather than retrying.
  *
+ * Embed protocol v2 is opt-in and additive: this page announces v2, and uses
+ * the workspace's loader, reading settings and toasts only for what the
+ * workspace's `xray:embed:protocol` answer grants. A v1 workspace never
+ * answers that way, and everything below falls back to this page's own
+ * status line and theme handling.
+ *
  * Loaded as a module from this app's own origin. No inline script, no CDN.
  */
 import {
   EMBED_MESSAGE,
+  EMBED_V2_MESSAGE,
+  acceptAppearanceMessage,
+  acceptProtocolMessage,
   acceptThemeMessage,
+  acceptThemeMessageV2,
+  acceptToastActionMessage,
   acceptTokenMessage,
+  announceMessage,
+  appearanceFromSearch,
   navigateMessage,
-  readyMessage,
+  paintedMessage,
+  toastMessage,
 } from "./protocol.mjs";
 
 /** How long to wait for a token after announcing, before telling the user. */
@@ -62,6 +76,15 @@ let handshakeTimer = null;
 /** The token the server just refused, so the host cannot hand it back to us. */
 let lastRejectedToken = null;
 let renewAttempts = 0;
+/**
+ * v2: the features the workspace granted, or null (a v1 workspace, or not
+ * answered yet). Every announce renegotiates, so this is reset on each one.
+ */
+let granted = null;
+/** v2: whether this document has told the workspace its first screen is drawn. */
+let painted = false;
+
+const isGranted = (feature) => Array.isArray(granted) && granted.includes(feature);
 
 function log(message) {
   const item = document.createElement("li");
@@ -85,6 +108,45 @@ function clearAlert() {
 
 // ── the handshake ───────────────────────────────────────────────────────────
 
+/**
+ * v2: our first screen is drawn (signed in, or the reason we are not), so the
+ * workspace may lift its loader. Once per document; a v1 workspace never
+ * granted anything, so nothing is sent to it.
+ */
+function markPainted() {
+  if (painted || granted === null || window.parent === window) return;
+  painted = true;
+  window.parent.postMessage(paintedMessage(), workspaceOrigin);
+  log("told the workspace our first screen is drawn");
+}
+
+/**
+ * Confirm something to the member: the workspace's toast when granted (it
+ * shows our name on it), else our own status line.
+ */
+function notify(id, text) {
+  const message = isGranted("toasts") ? toastMessage({ id, kind: "success", text }) : null;
+  if (message) {
+    window.parent.postMessage(message, workspaceOrigin);
+    return;
+  }
+  setStatus(text);
+}
+
+/**
+ * The member's reading settings, as attributes app.css styles. Only the
+ * known values reach the DOM (protocol.mjs drops anything else).
+ */
+function applyAppearance(appearance) {
+  const root = document.documentElement;
+  for (const [key, value] of Object.entries(appearance)) {
+    root.dataset[key] = value;
+  }
+}
+
+// First paint: the workspace put any non-default setting on our frame URL.
+applyAppearance(appearanceFromSearch(window.location.search));
+
 /** Stop. Tell the person what to do. Do not ask the host again. */
 function giveUp(logLine) {
   clearTimeout(handshakeTimer);
@@ -94,6 +156,7 @@ function giveUp(logLine) {
   setStatus("Not signed in.");
   showAlert(REOPEN_GUIDANCE);
   log(logLine);
+  markPainted();
 }
 
 function announce() {
@@ -104,8 +167,10 @@ function announce() {
     return;
   }
   // Targeted at the configured origin, so the request itself cannot be read
-  // by a page that framed us from somewhere else.
-  window.parent.postMessage(readyMessage(), workspaceOrigin);
+  // by a page that framed us from somewhere else. A v1 workspace reads the
+  // v2 announce as a plain `ready` (it ignores the extra keys).
+  granted = null;
+  window.parent.postMessage(announceMessage(), workspaceOrigin);
   log(`announced ${EMBED_MESSAGE.ready} to ${workspaceOrigin}`);
   clearTimeout(handshakeTimer);
   handshakeTimer = setTimeout(() => {
@@ -163,12 +228,35 @@ function applyTheme(theme) {
 
 // nosemgrep: javascript.browser.security.insufficient-postmessage-origin-validation.insufficient-postmessage-origin-validation -- the origin IS validated: acceptThemeMessage and acceptTokenMessage (protocol.mjs) reject any event whose origin is not expectedOrigin or whose source is not the parent window; Semgrep cannot see through the helpers.
 window.addEventListener("message", (event) => {
-  if (event.data && typeof event.data === "object" && event.data.type === EMBED_MESSAGE.theme) {
-    const theme = acceptThemeMessage(event, {
-      expectedOrigin: workspaceOrigin,
-      parentWindow: window.parent,
-      selfWindow: window,
-    });
+  const ctx = { expectedOrigin: workspaceOrigin, parentWindow: window.parent, selfWindow: window };
+  const type = event.data && typeof event.data === "object" ? event.data.type : undefined;
+  if (type === EMBED_V2_MESSAGE.protocol) {
+    const answer = acceptProtocolMessage(event, ctx);
+    if (!answer.ok) return log(`ignored a protocol answer (${answer.reason})`);
+    granted = answer.features;
+    log(`the workspace granted v2: ${granted.join(", ") || "nothing"}`);
+    return;
+  }
+  if (type === EMBED_V2_MESSAGE.appearance) {
+    const verdict = acceptAppearanceMessage(event, ctx);
+    if (!verdict.ok) return log(`ignored an appearance (${verdict.reason})`);
+    applyAppearance(verdict.appearance);
+    return;
+  }
+  if (type === EMBED_V2_MESSAGE.toastAction) {
+    const verdict = acceptToastActionMessage(event, ctx);
+    if (verdict.ok) log(`toast action pressed (${verdict.id})`);
+    return;
+  }
+  if (type === EMBED_MESSAGE.theme && event.data.version === 2) {
+    const theme = acceptThemeMessageV2(event, ctx);
+    if (!theme.ok) return log(`ignored a v2 theme (${theme.reason})`);
+    applyTheme(theme.theme);
+    log(`applied the workspace's ${theme.theme.mode} theme (v2)`);
+    return;
+  }
+  if (type === EMBED_MESSAGE.theme) {
+    const theme = acceptThemeMessage(event, ctx);
     if (!theme.ok) {
       log(`ignored a theme (${theme.reason})`);
       return;
@@ -177,11 +265,7 @@ window.addEventListener("message", (event) => {
     log(`applied the workspace's ${theme.theme.mode} theme`);
     return;
   }
-  const verdict = acceptTokenMessage(event, {
-    expectedOrigin: workspaceOrigin,
-    parentWindow: window.parent,
-    selfWindow: window,
-  });
+  const verdict = acceptTokenMessage(event, ctx);
   if (!verdict.ok) {
     // Ignored, not shown to the user as a failure — a page receives all kinds
     // of postMessage traffic. Logged (by REASON, never by content) so the
@@ -258,6 +342,7 @@ async function bootstrap() {
   if (result.status !== 200) {
     setStatus("Not signed in.");
     showAlert(result.body?.error?.message ?? "The workspace could not confirm your access.");
+    markPainted();
     return;
   }
   session = result.body.data;
@@ -285,6 +370,7 @@ async function bootstrap() {
   renewTimer = setTimeout(() => reHandshake("token nearing expiry"), Math.max(lead, 1_000));
 
   await refreshNotes();
+  markPainted();
 }
 
 async function refreshNotes() {
@@ -373,6 +459,7 @@ el("add-form").addEventListener("submit", async (event) => {
   clearAlert();
   input.value = "";
   await refreshNotes();
+  notify("note-added", "Note added");
 });
 
 async function removeNote(id) {
@@ -387,6 +474,7 @@ async function removeNote(id) {
   }
   clearAlert();
   await refreshNotes();
+  notify("note-removed", "Note removed");
 }
 
 announce();
