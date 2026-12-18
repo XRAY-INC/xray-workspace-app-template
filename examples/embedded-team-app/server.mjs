@@ -46,6 +46,17 @@ import { isRealTenant, normalizeEmail, verifyIdentityToken } from "./identity-to
 import { authorizeRequest } from "./authorize.mjs";
 import { createStore } from "./store.mjs";
 import { EMBED_V2_FEATURES_WANTED, themeFromSearch } from "./public/protocol.mjs";
+import {
+  MAX_NOTICE_BYTES,
+  ORG_EXPORT_PATH,
+  ORG_EXPORT_SCOPE,
+  ORG_OFFBOARD_PATH,
+  createOffboarding,
+  exportPage,
+  parseExportRequest,
+  parseOffboardNotice,
+  verifyNoticeSignature,
+} from "./privacy.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MAX_BODY_BYTES = 8 * 1024;
@@ -260,6 +271,19 @@ export function buildManifest(config) {
       // links their emails or unifies two accounts.
       // `POST /api/v1/subject/merge` below; certification probes it.
       merge: true,
+      // A service that serves search also finds one result again by its id,
+      // so a pinned result survives a rename. `GET /api/v1/search/items/{id}`.
+      searchLookup: true,
+      // ON BY DEFAULT: the two privacy duties every registry app carries.
+      // `orgExport`: hand an organization everything you hold for it
+      // (`POST /api/v1/org/export`, §6.5.1). Certification probes it, and an
+      // answer to another organization's token suspends the app.
+      orgExport: true,
+      // `orgOffboard`: be told, with a signed notice, when an organization
+      // uninstalls you, so you can delete its data inside the 30 days the
+      // App Addendum §4 gives you (`POST /api/v1/org/offboard`, §6.5.2).
+      // Leaving it off does not remove the duty, only the reminder.
+      orgOffboard: true,
     },
     requestedGrants: {
       identity: {
@@ -298,6 +322,18 @@ function constantTimeEquals(a, b) {
 function hasServiceKey(req, config) {
   const sent = req.headers["x-workspace-api-key"];
   return typeof sent === "string" && constantTimeEquals(sent, config.workspaceApiKey);
+}
+
+/** The body as received, byte for byte: a signature is checked over THESE bytes. */
+async function readRawBody(req, limit) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > limit) return { error: "too_large" };
+    chunks.push(chunk);
+  }
+  return { value: Buffer.concat(chunks).toString("utf8") };
 }
 
 async function readBody(req) {
@@ -385,6 +421,13 @@ function bearerToken(req) {
   return token.length > 0 ? token : null;
 }
 
+/** The one sentence a refused read gets, by its code. */
+function resourceDenial(code) {
+  if (code === "IDENTITY_MISMATCH") return "The requested identity does not match the signed token.";
+  if (code === "SCOPE_INSUFFICIENT") return "That token is for organization export only.";
+  return "This endpoint needs the service key and a signed identity token.";
+}
+
 /**
  * A person's first read provisions their starter note.
  *
@@ -403,6 +446,7 @@ const STARTER_NOTE = "Welcome to Team Notes";
  * @param {object} options.config           parsed example config
  * @param {Function} [options.authorize]    the online boundary; stub it in tests
  * @param {() => number} [options.now]      injectable clock (ms)
+ * @param {typeof fetch} [options.fetchImpl] the offboarding ack's fetch; stub it in tests
  */
 export function createApp(options) {
   const config = options.config;
@@ -423,6 +467,34 @@ export function createApp(options) {
   const merges = new Map();
   const foldedInto = new Map();
   const foldKey = (companyId, email) => JSON.stringify([companyId, email]);
+
+  /**
+   * Everything this process holds for one organization, gone: its notes, and
+   * every record keyed by it (idempotency answers, the merge ledger, the
+   * folded-identity map). This is what "delete the organization's data"
+   * means here; in a real service it also means files, caches and backups
+   * on their own schedule. Logs are not rows: they carry no note text.
+   */
+  function purgeTenant(companyId) {
+    const deleted = store.removeTenant(companyId);
+    for (const map of [idempotency, merges, foldedInto]) {
+      for (const key of map.keys()) {
+        if (JSON.parse(key)[0] === companyId) map.delete(key);
+      }
+    }
+    return { deleted };
+  }
+
+  const offboarding = createOffboarding({
+    slug: config.slug,
+    workspaceOrigin: config.workspaceOrigin,
+    apiKey: config.workspaceApiKey,
+    deleteOrg: purgeTenant,
+    now,
+    fetchImpl: options.fetchImpl,
+    graceMs: config.offboardGraceMs,
+    log: logEvent,
+  });
 
   /**
    * Turn a bearer token into a decision. Three checks, all mandatory, in this
@@ -471,6 +543,13 @@ export function createApp(options) {
         : { error: [401, "UNAUTHENTICATED", "That workspace token was not accepted."] };
     }
     const identity = verified.identity;
+
+    // An org-export token exists to download a whole organization through
+    // `POST /api/v1/org/export`, and for nothing else. It is never a way in.
+    if (identity.scope.includes(ORG_EXPORT_SCOPE)) {
+      logEvent("warn", "export_token_refused", {});
+      return { error: [403, "SCOPE_INSUFFICIENT", "That token is for organization export only."] };
+    }
 
     // Scope, per operation. Checked BEFORE the callback, so a read-only token
     // never even causes a write to be considered.
@@ -623,6 +702,10 @@ export function createApp(options) {
       logEvent("warn", "resource_token_rejected", { reason: verified.reason });
       return { status: 401, code: "UNAUTHENTICATED" };
     }
+    // An org-export token reads one route only: the export.
+    if (verified.identity.scope.includes(ORG_EXPORT_SCOPE)) {
+      return { status: 403, code: "SCOPE_INSUFFICIENT" };
+    }
 
     // The hint may only AGREE with the signature. A disagreement is refused
     // outright — not resolved in favour of the token, and certainly not in
@@ -636,6 +719,107 @@ export function createApp(options) {
     }
 
     return { email: verified.identity.email, companyId: verified.identity.companyId };
+  }
+
+  /**
+   * `POST /api/v1/org/export` (MICROSERVICE-API-SPEC §6.5.1).
+   *
+   *   · The service key AND a signed token of scope `org-export`, whose
+   *     `companyId` IS the organization asked for. Any other organization is
+   *     a 403: answering B's token with A's data is the one mistake that
+   *     suspends an app outright.
+   *   · Read-only and repeatable: `requestId` is the same on every page.
+   *   · Rows of the organization's own members, and no secrets.
+   */
+  async function orgExport(req, res) {
+    if (!hasServiceKey(req, config)) {
+      return fail(res, 401, "UNAUTHENTICATED", "Missing or invalid service key.");
+    }
+    const raw = req.headers["x-workspace-token"] ?? bearerToken(req);
+    const verified = verifyIdentityToken(typeof raw === "string" ? raw : null, {
+      secrets: config.embedKeys,
+      audience: config.slug,
+      now: Math.floor(now() / 1000),
+      requireScope: ORG_EXPORT_SCOPE,
+    });
+    if (!verified.ok) {
+      logEvent("warn", "export_token_rejected", { reason: verified.reason });
+      return verified.reason === "scope"
+        ? fail(res, 403, "SCOPE_INSUFFICIENT", "An export needs a token of scope org-export.")
+        : fail(res, 401, "UNAUTHENTICATED", "This endpoint needs the service key and an export token.");
+    }
+    const body = await readBody(req);
+    if (body.error === "too_large") {
+      return fail(res, 413, "PAYLOAD_TOO_LARGE", "That request body is too large.");
+    }
+    const request = body.error ? null : parseExportRequest(body.value);
+    if (!request) {
+      return fail(res, 400, "VALIDATION_ERROR", "Send exactly requestId, orgId and cursor.");
+    }
+    if (request.orgId !== verified.identity.companyId) {
+      logEvent("warn", "export_cross_tenant_refused", { requestId: request.requestId });
+      return fail(res, 403, "FORBIDDEN", "That token is not for this organization.");
+    }
+    const notes = store.listTenant(request.orgId).map((note) => ({
+      id: note.id,
+      title: note.title,
+      owner: note.ownerEmail,
+      team: note.dept,
+      createdAt: note.createdAt,
+    }));
+    const page = exportPage({
+      service: config.slug,
+      buckets: [{ key: "team-notes", label: "Team notes", rows: notes }],
+      cursor: request.cursor,
+      now: now(),
+    });
+    if (!page) return fail(res, 400, "VALIDATION_ERROR", "That cursor was not issued here.");
+    logEvent("info", "org_export", { requestId: request.requestId, rows: notes.length });
+    return ok(res, page);
+  }
+
+  /**
+   * `POST /api/v1/org/offboard` (MICROSERVICE-API-SPEC §6.5.2).
+   *
+   * Two locks before anything is believed: the API key (who is calling) AND
+   * the signature over the raw body with your registry signing key (that the
+   * workspace wrote these exact bytes). The key alone must never be enough
+   * to make this app drop a tenant. Then it is quick on purpose: record the
+   * notice and answer 200. The deletion runs later, after a grace period in
+   * which a reinstall (`offboarding.cancelled`) can still call it off, and
+   * the ack goes to the workspace once it has.
+   */
+  async function orgOffboard(req, res) {
+    if (!hasServiceKey(req, config)) {
+      return fail(res, 401, "UNAUTHENTICATED", "Missing or invalid service key.");
+    }
+    const raw = await readRawBody(req, MAX_NOTICE_BYTES);
+    if (raw.error) return fail(res, 413, "PAYLOAD_TOO_LARGE", "That notice is too large.");
+    const signature = verifyNoticeSignature({
+      secrets: config.signingKeys,
+      signatureHeader: req.headers["x-xr-signature"],
+      timestampHeader: req.headers["x-xr-timestamp"],
+      rawBody: raw.value,
+      nowSeconds: Math.floor(now() / 1000),
+    });
+    if (!signature.ok) {
+      logEvent("warn", "offboard_signature_rejected", { reason: signature.reason });
+      return fail(res, 401, "UNAUTHENTICATED", "That notice is not signed by the workspace.");
+    }
+    let value;
+    try {
+      value = JSON.parse(raw.value);
+    } catch {
+      return fail(res, 400, "VALIDATION_ERROR", "Body must be JSON.");
+    }
+    const parsed = parseOffboardNotice(value);
+    if (!parsed.ok) {
+      logEvent("warn", "offboard_notice_invalid", { reason: parsed.reason });
+      return fail(res, 400, "VALIDATION_ERROR", "Not an app.uninstalled or offboarding.cancelled notice.");
+    }
+    const answer = offboarding.receive(parsed.notice);
+    if (answer.code) return fail(res, answer.status, answer.code, answer.message);
+    return ok(res, answer.body, answer.status);
   }
 
   /**
@@ -747,7 +931,20 @@ export function createApp(options) {
     return ok(res, answer);
   }
 
-  return http.createServer(async (req, res) => {
+  /** One note as a ⌘K result: the same shape for search and for lookup. */
+  function searchResult(note, score) {
+    return {
+      id: note.id,
+      service: config.slug,
+      type: "note",
+      title: note.title,
+      snippet: note.dept ? `Team note · ${note.dept}` : "Team note",
+      deepLink: `/svc/${config.slug}?at=${encodeURIComponent(`/embed?note=${note.id}`)}`,
+      score,
+    };
+  }
+
+  const server = http.createServer(async (req, res) => {
     let url;
     try {
       url = new URL(req.url ?? "/", "http://localhost");
@@ -805,9 +1002,7 @@ export function createApp(options) {
             res,
             who.status,
             who.code,
-            who.code === "IDENTITY_MISMATCH"
-              ? "The requested identity does not match the signed token."
-              : "This endpoint needs the service key and a signed identity token.",
+            resourceDenial(who.code),
           );
         }
         const record = path.match(/^\/api\/v1\/resources\/([^/]+)$/);
@@ -848,9 +1043,7 @@ export function createApp(options) {
             res,
             who.status,
             who.code,
-            who.code === "IDENTITY_MISMATCH"
-              ? "The requested identity does not match the signed token."
-              : "This endpoint needs the service key and a signed identity token.",
+            resourceDenial(who.code),
           );
         }
         const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
@@ -863,16 +1056,31 @@ export function createApp(options) {
           .listOwn(who.companyId, who.email)
           .filter((note) => words.every((word) => note.title.toLowerCase().includes(word)))
           .slice(0, limit)
-          .map((note) => ({
-            id: note.id,
-            service: config.slug,
-            type: "note",
-            title: note.title,
-            snippet: note.dept ? `Team note · ${note.dept}` : "Team note",
-            deepLink: `/svc/${config.slug}?at=${encodeURIComponent(`/embed?note=${note.id}`)}`,
-            score: note.title.toLowerCase().startsWith(q) ? 0.9 : 0.6,
-          }));
+          .map((note) => searchResult(note, note.title.toLowerCase().startsWith(q) ? 0.9 : 0.6));
         return ok(res, { results });
+      }
+
+      // ── search lookup: one result by its id (§6.3.1) ─────────────────────
+      // A pinned search result is found again by id, not by its title, so a
+      // rename does not break the pin. The same gate and the same rows as
+      // search. Not found and not yours are ONE answer, 404, so a lookup can
+      // never probe whether someone else's id exists.
+      const lookup = path.match(/^\/api\/v1\/search\/items\/([^/]+)$/);
+      if (method === "GET" && lookup) {
+        const who = resolveResourceIdentity(req, url);
+        if (who.code) return fail(res, who.status, who.code, resourceDenial(who.code));
+        let id;
+        try {
+          id = decodeURIComponent(lookup[1]);
+        } catch {
+          return fail(res, 400, "VALIDATION_ERROR", "id must be 1 to 200 characters.");
+        }
+        if (id.length < 1 || id.length > 200) {
+          return fail(res, 400, "VALIDATION_ERROR", "id must be 1 to 200 characters.");
+        }
+        const note = store.getForOwner(who.companyId, who.email, id);
+        if (!note) return fail(res, 404, "NOT_FOUND", "No such item.");
+        return ok(res, { result: searchResult(note, 1) });
       }
 
       // ── subject merge: the workspace folds one person into another ───────
@@ -883,6 +1091,10 @@ export function createApp(options) {
       if (method === "POST" && path === "/api/v1/subject/merge") {
         return subjectMerge(req, res);
       }
+
+      // ── privacy: on by default (manifest `orgExport`, `orgOffboard`) ──────
+      if (method === "POST" && path === ORG_EXPORT_PATH) return orgExport(req, res);
+      if (method === "POST" && path === ORG_OFFBOARD_PATH) return orgOffboard(req, res);
 
       // ── server-driven pages: the platform's own call, service key only ───
       if (method === "GET" && path === "/api/v1/pages") {
@@ -1048,6 +1260,10 @@ export function createApp(options) {
       return res.end();
     }
   });
+  // The offboarding queue: `runDue()` deletes and acknowledges what is due.
+  // The entrypoint runs it every minute; tests drive it by hand.
+  server.offboarding = offboarding;
+  return server;
 }
 
 // ── entrypoint ──────────────────────────────────────────────────────────────
@@ -1064,7 +1280,13 @@ if (invokedDirectly) {
     process.exit(1);
   }
   const config = parsed.config;
-  createApp({ config }).listen(config.port, () => {
+  const server = createApp({ config });
+  // Deletions and acks that are due. `unref` so the timer never keeps a
+  // stopping process alive.
+  setInterval(() => {
+    server.offboarding.runDue().catch(() => logEvent("error", "offboard_sweep_failed", {}));
+  }, 60_000).unref();
+  server.listen(config.port, () => {
     console.log(`embedded-team-app listening on http://127.0.0.1:${config.port}`);
     console.log(`  slug              ${config.slug}`);
     console.log(`  workspace origin  ${config.workspaceOrigin}`);

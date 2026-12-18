@@ -381,3 +381,17 @@ test("an unauthenticated, wrongly scoped or mismatched merge is refused", async 
 
   assert.equal((await titles(from)).length, 3, "nothing moved");
 });
+
+test("search lookup answers one of your own to-dos by id, and 404 for anyone else's", async () => {
+  assert.equal(manifest.capabilities.searchLookup, true);
+  const mine = await (await get("/api/v1/resources", signedHeaders(A))).json();
+  const id = mine.data.items[0].id;
+  const found = await get(`/api/v1/search/items/${encodeURIComponent(id)}`, signedHeaders(A));
+  assert.equal(found.status, 200);
+  const { data } = await found.json();
+  assert.equal(data.result.id, id);
+  assert.ok(data.result.deepLink.startsWith(`/svc/${SLUG}`));
+  assert.equal((await get(`/api/v1/search/items/${id}`, signedHeaders(B))).status, 404);
+  assert.equal((await get(`/api/v1/search/items/${randomUUID()}`, signedHeaders(A))).status, 404);
+  assert.equal((await get(`/api/v1/search/items/${id}`)).status, 401);
+});

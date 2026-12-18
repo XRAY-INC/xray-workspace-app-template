@@ -41,7 +41,8 @@ a different service and it draws that product instead. That is the whole idea.
 
 | File                         | Role                                                                                             |
 | ---------------------------- | ------------------------------------------------------------------------------------------------ |
-| `server.mjs`                 | The runnable service: every required endpoint, pages, one form action, search, subject merge, tenant isolation |
+| `server.mjs`                 | The runnable service: every required endpoint, pages, one form action, search, subject merge, org export and offboarding, tenant isolation |
+| `privacy.mjs`                | Org export and the signed offboarding queue. A byte-identical copy of the embedded app's; a test fails if they drift |
 | `blocks.ts`                  | The block vocabulary as a Zod schema + TS types: validate your own output against it             |
 | `types.ts`                   | The service's private domain model (`Todo`)                                                      |
 | `todo-repository.ts`         | Data layer: an upstream-API adapter **and** a seed fallback behind one interface                 |
@@ -115,6 +116,26 @@ would confirm the id exists to whoever guessed it.
 
 `todo-contract.test.ts` holds that line, including the case that matters most:
 when the ownership check fails, no write is attempted at all.
+
+## Privacy: on by default
+
+The manifest declares `orgExport` and `orgOffboard`, and asks for the
+`companyId` grant they need: lists here are keyed per **person**, so the app
+records which organizations each person used it from, and that is how it
+finds an organization's data.
+
+- `POST /api/v1/org/export` (token of scope `org-export`, `companyId` = the
+  organization) returns every member's to-dos.
+- `POST /api/v1/org/offboard` is believed only with a valid `X-XR-Signature`.
+  Set `SIGNING_KEY` (and `WORKSPACE_ORIGIN` for the ack); without the key the
+  route answers `503`, which the workspace retries, never an unsigned `200`.
+  After the grace period (`OFFBOARD_GRACE_HOURS`, default 168) the lists of
+  people who used the app only from that organization are deleted; a person
+  who also uses it from another organization keeps theirs, and the ack's note
+  says how many. If your rows carry the organization, as the embedded app's
+  do, you delete by organization and need none of this.
+
+See [`docs/contract.md`](../../docs/contract.md#privacy-export-and-offboarding-on-by-default).
 
 ## Parity with the workspace
 

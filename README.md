@@ -18,7 +18,9 @@ Copy the boundaries. Replace the storage.
 
 Both serve the whole contract: health, manifest, owner-scoped resources, ⌘K
 search, subject merge (folding one person into another when their emails are
-linked), and the checks the workspace's certification harness runs. Neither
+linked), organization export and app offboarding (on by default: hand an
+organization its data, and delete it when it uninstalls you), and the checks
+the workspace's certification harness runs. Neither
 needs a framework or a build step: plain Node.js, `node:test`, and Zod.
 
 ## Quick start
@@ -67,6 +69,10 @@ held by a test:
   record you can't see is a 404, never a 403.
 - **A `postMessage` handshake that checks origin _and_ source**, keeps the token
   in memory only, and renews without a refresh loop, proved in a real browser.
+- **Privacy duties on by default.** Organization export answers only for the
+  organization the token names. An uninstall notice is believed only when its
+  signature verifies, a reinstall can still call the deletion off, and the
+  deletion is acknowledged to the workspace once it has run.
 - **No probe-only code paths.** Certification probes the real handlers with
   identities indistinguishable from real users, so the app that passes is the
   app that runs.
@@ -98,7 +104,8 @@ language.
 1. Build your app from one of these, keeping its tests.
 2. Deploy it to an HTTPS origin you control.
 3. In XRAY Workspace, open the **Developer Portal** (`/developer`) as an
-   organization admin, register your app, and generate its keys.
+   organization admin, register your app, and generate its keys: the API key,
+   the embed key, and the signing key the uninstall notice is signed with.
 4. **Certify**: the portal runs the conformance and isolation checks against
    your live service.
 5. **Submit** for review. Once approved, your app goes live and can be

@@ -114,6 +114,20 @@ export function createStore() {
       }
       return { moved, dropped };
     },
+    /**
+     * Every note of one organization, for app offboarding. Returns how many
+     * went. Scoped by the tenant it is given, like everything else here.
+     */
+    removeTenant(companyId) {
+      let removed = 0;
+      for (const [id, note] of notes) {
+        if (note.companyId === companyId) {
+          notes.delete(id);
+          removed += 1;
+        }
+      }
+      return removed;
+    },
     /** Tenant-scoped delete: cannot reach out of the tenant it was given. */
     removeInTenant(companyId, id) {
       const note = this.getInTenant(companyId, id);

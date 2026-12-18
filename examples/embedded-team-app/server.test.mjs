@@ -609,3 +609,37 @@ describe("the embedded page's backend", () => {
     }
   });
 });
+
+describe("search lookup (§6.3.1)", () => {
+  test("one of your own results comes back by its id; another tenant's or an unknown id is a 404", async () => {
+    const a = canaryToken({ sub: "lookup.a.1a2b3c@example.com", companyId: COMPANY_A });
+    const b = canaryToken({ sub: "lookup.b.4d5e6f@example.com", companyId: COMPANY_B });
+    const list = await app.asProxy("/api/v1/resources", a);
+    const id = list.body.data.items[0].id;
+
+    const found = await app.asProxy(`/api/v1/search/items/${encodeURIComponent(id)}`, a);
+    assert.equal(found.status, 200);
+    assert.equal(found.body.data.result.id, id);
+    assert.equal(found.body.data.result.service, SLUG);
+    assert.ok(found.body.data.result.deepLink.startsWith(`/svc/${SLUG}`));
+
+    assert.equal((await app.asProxy(`/api/v1/search/items/${id}`, b)).status, 404, "not yours");
+    assert.equal(
+      (await app.asProxy("/api/v1/search/items/00000000-0000-4000-8000-000000000000", a)).status,
+      404,
+      "never issued",
+    );
+    assert.equal((await app.request(`/api/v1/search/items/${id}`)).status, 401, "no identity");
+    assert.equal(
+      (await app.asProxy(`/api/v1/search/items/${"x".repeat(201)}`, a)).status,
+      400,
+      "over 200 characters",
+    );
+  });
+
+  test("the manifest declares the lookup beside search", () => {
+    const manifest = buildManifest(testConfig());
+    assert.equal(manifest.capabilities.search, true);
+    assert.equal(manifest.capabilities.searchLookup, true);
+  });
+});
