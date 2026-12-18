@@ -10,7 +10,7 @@ server-driven UI. Read this one for identity across a frame boundary.
 
 ```bash
 cp examples/embedded-team-app/.env.example examples/embedded-team-app/.env
-# fill in the four keys, then (from the repository root):
+# fill in the five keys, then (from the repository root):
 npm run start:embedded
 ```
 
@@ -520,7 +520,10 @@ rendered with `textContent`, never `innerHTML`.
 | `GET`    | `/api/v1/manifest`                | public                                                      | the registered-service manifest                                                     |
 | `GET`    | `/api/v1/resources`, `/…/{id}`    | service key **and** signed token                            | the real, owner-scoped handlers; also what certification probes. Read-only, offline |
 | `GET`    | `/api/v1/search?q=&limit=`        | service key **and** signed token                            | ⌘K search over your own notes; the same rows as the resources                       |
+| `GET`    | `/api/v1/search/items/{id}`       | service key **and** signed token                            | one of your own search results by id (pinned results); not yours is a 404           |
 | `POST`   | `/api/v1/subject/merge`           | service key **and** signed token of scope `merge`           | folds one person's notes into the survivor's, inside the token's tenant; idempotent |
+| `POST`   | `/api/v1/org/export`              | service key **and** signed token of scope `org-export`      | every note of the token's organization, paged; another organization is a 403      |
+| `POST`   | `/api/v1/org/offboard`            | service key **and** `X-XR-Signature` (registry signing key) | an uninstall (or its cancellation): queued, deleted after a grace period, then acked |
 | `GET`    | `/api/v1/pages`, `/…/{id}`        | service key                                                 | carries no user data — a service credential is not a person                         |
 | `GET`    | `/embed`, `/embed/*`              | public                                                      | the framed page and its own assets                                                  |
 | `POST`   | `/app/session`                    | bearer + **callback**                                       | who am I, what role, when does this end                                             |
@@ -528,6 +531,12 @@ rendered with `textContent`, never `innerHTML`.
 | `POST`   | `/app/notes`                      | bearer + write/embed scope + **callback**                   | `Idempotency-Key` required                                                          |
 | `GET`    | `/app/org-notes`                  | bearer + **callback** + `OWNER`/`ADMIN`                     | everyone's notes in your organisation                                               |
 | `DELETE` | `/app/org-notes/{id}`             | bearer + write/embed scope + **callback** + `OWNER`/`ADMIN` | the admin-only organisation operation                                               |
+
+Export and offboarding are on by default (manifest `orgExport`, `orgOffboard`);
+the logic is in [`privacy.mjs`](./privacy.mjs), dependency-free so you can copy
+it, and the contract is in [`docs/contract.md`](../../docs/contract.md#privacy-export-and-offboarding-on-by-default).
+A token of scope `org-export` is refused on every other route. The offboarding
+queue lives in memory here, like the notes: **persist it** in a real service.
 
 Cross-tenant reads and writes return **404, not 403** — a foreign id is
 indistinguishable from one that never existed, so existence does not leak.

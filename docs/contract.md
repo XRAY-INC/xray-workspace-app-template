@@ -74,7 +74,10 @@ GET /api/v1/manifest   → 200 {"data":{ …your manifest }}
 | -------------------------------------------- | ------------------------------------------------------------------ |
 | `GET /api/v1/resources`, `/resources/{id}`   | Your records, scoped to the token's identity. Certification probes these. |
 | `GET /api/v1/search?q=&limit=`               | ⌘K search across your records (below).                             |
+| `GET /api/v1/search/items/{id}`              | One search result again by its id, for pinned results (below).     |
 | `POST /api/v1/subject/merge`                 | Fold one person into another when emails are linked (below).       |
+| `POST /api/v1/org/export`                    | Everything you hold for one organization, scope `org-export` (below). |
+| `POST /api/v1/org/offboard`                  | An organization uninstalled you: a **signed** notice, no token (below). |
 | `GET /api/v1/pages`, `/pages/{id}`           | Server-driven UI: your page list and `PageDocument`s.              |
 | `POST /api/v1/actions/{id}`                  | A block's action (a button, a form). Requires `Idempotency-Key`.   |
 
@@ -126,6 +129,24 @@ GET /api/v1/search?q=<at least 2 chars>&limit=<1-10>
   results.
 - **Certification probes it** once declared: the shape, a refusal without an
   identity, and that one tenant never finds another's records.
+
+**Lookup, beside search.** A member can pin a search result in the Library,
+and the pin finds it again by its `id`, so renaming the item does not break
+it. An app that serves search serves this too, and declares
+`"searchLookup": true` next to `"search": true`:
+
+```http
+GET /api/v1/search/items/<encodeURIComponent(id)>
+  X-Workspace-Api-Key: <your service key>
+  X-Workspace-Token:   <identity token, scope "read">
+→ 200 {"data":{"result":{ …one search result, the same shape; result.id is the id asked }}}
+→ 404 no such item, OR not this caller's: one answer, so a lookup never probes existence
+→ 400 an id that is empty or over 200 characters · 401 without a valid key and token
+```
+
+The item must be one the caller could open in your app. Certification checks
+that one of A's results comes back by its id, that B asking for it is refused,
+and that a caller with no identity is refused.
 
 ### Subject merge: every app joins it
 
@@ -181,6 +202,98 @@ POST /api/v1/subject/merge
   call, that merging A into B leaves C untouched, and a refusal without an
   identity.
 
+### Privacy: export and offboarding, on by default
+
+Two duties come with every listing, whatever your app does, so both apps here
+declare them and serve them from the start. Copy
+[`privacy.mjs`](../examples/embedded-team-app/privacy.mjs) (no dependencies)
+and wire the two routes; [`examples/sdui-todo`](../examples/sdui-todo) shows
+the wiring for an app whose data is keyed per person rather than per
+organization.
+
+```json
+"capabilities": { "orgExport": true, "orgOffboard": true }
+```
+
+#### `POST /api/v1/org/export`: hand an organization its data
+
+```http
+POST /api/v1/org/export
+  X-Workspace-Api-Key: <your service key>
+  X-Workspace-Token:   <identity token, scope "org-export", companyId = the organization>
+
+{"requestId":"x_41ab…","orgId":"org_…","cursor":null}
+
+→ 200 {"data":{"service":"yourapp","generatedAt":"…","complete":true,
+               "buckets":[{"key":"team-notes","label":"Team notes","count":12,"rows":[…]}],
+               "nextCursor":null}}
+→ 401 without the key and a verified token · 403 a token of another scope,
+  or `orgId` that is not the token's `companyId` · 400 any other body
+```
+
+- **One organization, all of it, nothing else.** Include rows naming the
+  organization's own members. Never another organization's rows, and never a
+  secret (tokens, keys, OAuth material). Answering B's token with A's data
+  suspends the app.
+- **Unknown organization:** `200` with `"buckets": []`.
+- **Honest:** a store you cannot read is `"complete": false` with a note, never
+  an empty bucket.
+- **Paged:** at most 5 MB a page; `nextCursor` must advance. Media goes in a
+  bucket's `files` as public HTTPS links valid for 24 hours, never inline.
+- **Read-only and repeatable.** `requestId` is the same on every page.
+- **An `org-export` token opens nothing else.** Both apps refuse it on every
+  other route.
+
+#### `POST /api/v1/org/offboard`: an organization uninstalled you
+
+The XRAY App Addendum §4 gives you **30 days** from this notice to delete the
+organization's data or return it, and you tell the workspace which. The notice
+is about an organization, not a person, and every token for it was revoked at
+uninstall, so it is **signed** instead.
+
+```http
+POST /api/v1/org/offboard
+  X-Workspace-Api-Key: <your service key>
+  X-XR-Timestamp:      1790000000
+  X-XR-Signature:      v1=<hex HMAC-SHA256(registry signing key, "<X-XR-Timestamp>.<raw body>")>
+  X-XR-Delivery:       <uuid, new per attempt>
+
+{"type":"app.uninstalled","offboardingId":"off_…","service":"yourapp","orgId":"org_…",
+ "uninstalledAt":"…","deadline":"…","ackPath":"/api/v1/registry/yourapp/offboardings/off_…/ack"}
+
+{"type":"offboarding.cancelled","offboardingId":"off_…","service":"yourapp","orgId":"org_…",
+ "cancelledAt":"…"}   ← the organization installed you again: do NOT delete
+
+→ 2xx received · 401 a missing or wrong signature (the API key alone is never enough)
+```
+
+Then, once the data is gone:
+
+```http
+POST https://<workspace>/api/v1/registry/{slug}/offboardings/{offboardingId}/ack
+  X-Workspace-Api-Key: <your service key>
+{"outcome":"deleted"}            or "returned", with an optional "note" (≤ 500 chars)
+
+→ 200 · 409 ALREADY_ACKNOWLEDGED (the other outcome) · 409 OFFBOARDING_CANCELLED
+```
+
+- **Verify before you believe.** The HMAC covers the raw bytes and the raw
+  timestamp header, with your registry signing key (`xrs_…`) or the staged
+  next one, within 5 minutes. Both apps require the key at startup.
+- **Accept both types.** A `400` is final, so an app that refuses
+  `offboarding.cancelled` can never be told to stop.
+- **Answer fast, delete later.** Record the notice and answer `2xx`; retries
+  of the same `offboardingId` are no-ops. Both apps hold the deletion for a
+  grace period (a week by default, never later than two days before the
+  deadline) so a reinstall can still call it off, then delete, then ack, and
+  retry the ack until it lands.
+- **Delete everything keyed by the organization:** rows, files, caches, and
+  your own idempotency and merge records.
+- **Persist the queue.** The examples keep it in memory, like all their data.
+  A real service that forgets a queued deletion misses a legal deadline, and
+  one that forgets a cancellation deletes a live customer.
+- **Suspension is not uninstall.** No notice, and the customer keeps its data.
+
 ---
 
 ## The manifest
@@ -200,9 +313,17 @@ before you register. Two rules JSON Schema cannot express are also enforced:
   "tagline": "Shipments, ETAs & delivery proof",
   "description": "What it does, in one sentence.",
   "requiredTier": "free",
-  "capabilities": { "pages": true, "events": false, "search": true, "merge": true },
+  "capabilities": {
+    "pages": true,
+    "events": false,
+    "search": true,
+    "searchLookup": true,
+    "merge": true,
+    "orgExport": true,
+    "orgOffboard": true
+  },
   "requestedGrants": {
-    "identity": { "companyId": false, "tier": false, "tools": false, "access": false },
+    "identity": { "companyId": true, "tier": false, "tools": false, "access": false },
     "facts": [],
     "events": [],
     "embed": false,
@@ -428,6 +549,17 @@ What the harness checks, and where the reference apps' tests cover it:
 | `hint_not_authoritative` | a hint that disagrees with the token is refused                       |
 | `embed_frame_ancestors`  | the embed page's CSP names the workspace in `frame-ancestors`         |
 | `embed_v2_manifest`      | a declared `capabilities.embed.protocol` is well formed (v2 only)     |
+| `search_lookup_contract` | one of A's search results comes back by its id; an unknown id is a 404 |
+| `search_lookup_isolation`| B asking for A's result by id is refused (or the app is suspended)    |
+| `search_lookup_denied`   | a lookup with no identity is refused                                  |
+| `org_export_contract`    | A's `org-export` token gets A's organization in the export shape      |
+| `org_export_isolation`   | B's token asking for A's organization is refused (or the app is suspended) |
+| `org_export_denied`      | an export with no identity is refused                                 |
+| `org_offboard_denied`    | an uninstall notice with no credentials, or the key but no signature, is refused |
+
+Leaving `orgOffboard` undeclared is a warning (`org_offboard_not_declared`), not
+a failure, while it rolls out. It does not remove the 30-day duty, only your
+notice of it.
 
 The harness probes your **real** handlers with identities indistinguishable
 from real users. Don't build a probe-only code path: a service that behaves for
