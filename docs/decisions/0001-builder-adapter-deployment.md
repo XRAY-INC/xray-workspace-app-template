@@ -1,8 +1,7 @@
 # 0001. Where the Builder Adapter runs
 
-**Status: awaiting decision.** Nothing here has been built beyond this
-repository. No new repository, service or registration is to be created until
-this is decided.
+**Status: accepted, option C** (2026-12-19). Three follow up calls below are
+still open, and no new repository, service or registration exists yet.
 
 **Date:** 2026-12-19
 
@@ -107,11 +106,19 @@ None of these is needed to ship C. Each closes a gap the adapter works around.
 
 ## Decision
 
-Awaiting decision. To decide:
+**C. Both.** This repository keeps the public reference and its tests. XRAY
+runs a private copy built from it, deployed once per client app, with its own
+small database for the access records and the ledger. The private copy
+consumes the reference's modules unchanged, and a test fails when they differ.
 
-1. A, B, C or D.
-2. If C: registrations in the client's organization or XRAY's (the cap).
-3. Whether to add the `ADAPTER_COMPANY_ID` lock.
-4. Whether to send the three proposals to the platform team.
+Still open, each a separate call:
 
-Until then nothing new is created: no repository, no service, no registration.
+1. Register each client app in the client's organization (recommended: no
+   cap of 5, and the client owns the install) or in XRAY's.
+2. Add `ADAPTER_COMPANY_ID`, so each deployment refuses every organization
+   but its client's at launch, as a second lock behind the install
+   (recommended).
+3. Send the three proposals above to the platform team.
+
+Creating the private repository and the first deployment waits for its own
+go ahead.

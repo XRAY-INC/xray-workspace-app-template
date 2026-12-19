@@ -47,7 +47,7 @@ is the code front end that brings the same data in with real identity. The
 routing for every builder is in the
 [connectors README](../examples/builder-adapter/connectors/README.md#which-path-by-builder),
 and where the adapter itself runs is
-[ADR 0001](./decisions/0001-builder-adapter-deployment.md) (awaiting decision).
+[ADR 0001](./decisions/0001-builder-adapter-deployment.md): a public reference here, plus a private copy XRAY runs once per client app.
 
 ## Lifecycle and trust
 

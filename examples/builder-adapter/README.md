@@ -14,10 +14,10 @@ npm run start:adapter
 npm run adapter:health                # can the builder app still be opened inside Workspace?
 ```
 
-**Where it runs is not decided.** Template only, a standalone XRAY service,
-or both: see
-[`docs/decisions/0001-builder-adapter-deployment.md`](../../docs/decisions/0001-builder-adapter-deployment.md)
-(awaiting decision).
+**Where it runs.** This folder is the public reference. XRAY runs a private
+copy of it once per client app, each with its own registration, keys and
+database: see
+[`docs/decisions/0001-builder-adapter-deployment.md`](../../docs/decisions/0001-builder-adapter-deployment.md).
 
 **Naming.** This middleware is the *Builder Adapter*. It is not Bridge, XRAY's task product.
 
