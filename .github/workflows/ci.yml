@@ -38,3 +38,31 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps --only-shell chromium
       - run: npm run test:browser
+
+  adapter-browser:
+    name: Builder adapter browser test (full Chromium)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Full Chromium, not the headless shell: the blocked cookie cases need
+      # the browser's own "Block third-party cookies" setting.
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:adapter:browser
+
+  adapter-webkit:
+    name: Builder adapter browser test (Playwright WebKit, not Safari)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps webkit
+      - run: npm run test:adapter:browser:webkit

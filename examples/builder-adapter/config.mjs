@@ -1,0 +1,179 @@
+/**
+ * The adapter's OWN configuration. Every variable is prefixed `ADAPTER_` and
+ * belongs to this process; the workspace never reads any of them.
+ *
+ * Same rules as embedded-team-app/config.mjs, which this mirrors: Zod, fail
+ * closed, refuse to boot on a missing or reused key, and never echo a value
+ * (issue strings name the VARIABLE and the rule, because the values are
+ * secrets). The builder's settings are validated the same way, so a typo in an
+ * app id or an http origin stops the process instead of reaching a member.
+ */
+import { z } from "zod";
+
+import { SERVICE_SLUG_PATTERN, isLoopbackHost } from "../embedded-team-app/config.mjs";
+
+/** The builders this adapter has a connector for. Zite is a design note, not a connector (connectors/README.md). */
+export const SUPPORTED_BUILDERS = Object.freeze(["base44"]);
+
+const secretString = z
+  .string()
+  .trim()
+  .min(24, "must be at least 24 characters")
+  .max(512, "is implausibly long");
+
+const boolString = z
+  .union([z.literal("true"), z.literal("false")])
+  .transform((value) => value === "true");
+
+/** A Base44 role name: plain, short, and never something that could smuggle a path or a header. */
+const roleName = z
+  .string()
+  .trim()
+  .regex(/^[a-z][a-z0-9_-]{0,31}$/, "must be 1-32 lowercase letters, digits, - or _");
+
+const rawEnvSchema = z.object({
+  ADAPTER_PORT: z.coerce.number().int().min(1).max(65535).default(4803),
+  ADAPTER_SERVICE_SLUG: z
+    .string()
+    .trim()
+    .regex(SERVICE_SLUG_PATTERN, "must be 3-32 lowercase letters/digits")
+    .default("builderadapter"),
+  /** What the workspace shows in its top bar, and what the access records name. */
+  ADAPTER_DISPLAY_NAME: z.string().trim().min(1).max(60).default("Builder app"),
+  /** The line under the name on members' home screens: about 30 characters. */
+  ADAPTER_TAGLINE: z.string().trim().min(1).max(90).default("An AI builder app, inside Workspace"),
+
+  // ── the workspace side: identical in meaning to embedded-team-app ─────────
+  ADAPTER_EMBED_KEY: secretString,
+  ADAPTER_EMBED_KEY_PREVIOUS: secretString.optional(),
+  ADAPTER_WORKSPACE_ORIGIN: z.string().trim().min(8).max(200),
+  ADAPTER_WORKSPACE_API_KEY: secretString,
+  ADAPTER_SIGNING_KEY: secretString,
+  ADAPTER_SIGNING_KEY_NEXT: secretString.optional(),
+  ADAPTER_OFFBOARD_GRACE_HOURS: z.coerce.number().int().min(0).max(504).default(168),
+  ADAPTER_AUTHORIZE_TIMEOUT_MS: z.coerce.number().int().min(250).max(10_000).default(2_000),
+  ADAPTER_ALLOW_INSECURE_LOOPBACK: boolString.default(false),
+
+  // ── the builder side ───────────────────────────────────────────────────────
+  ADAPTER_BUILDER: z.enum(SUPPORTED_BUILDERS),
+  /** The ONLY origin the adapter will frame, and the only one a sign-in link may point at. */
+  ADAPTER_BUILDER_APP_ORIGIN: z.string().trim().min(8).max(200),
+
+  // Base44 (connectors/base44.mjs). Required when ADAPTER_BUILDER=base44.
+  /** Base44's API host. Not confirmed against the live API: see connectors/base44.mjs. */
+  ADAPTER_BASE44_API_BASE: z.string().trim().min(8).max(200).optional(),
+  ADAPTER_BASE44_APP_ID: z.string().trim().regex(/^[A-Za-z0-9_-]{1,64}$/, "must be letters, digits, - or _").optional(),
+  ADAPTER_BASE44_API_KEY: secretString.optional(),
+  ADAPTER_BASE44_WORKSPACE_ID: z.string().trim().regex(/^[A-Za-z0-9_-]{1,64}$/, "must be letters, digits, - or _").optional(),
+  ADAPTER_BASE44_TARGET: z.enum(["live_site", "latest_preview", "live_preview"]).default("live_site"),
+  /** The Base44 role a Workspace OWNER or ADMIN gets. Confirm the names in your Base44 app. */
+  ADAPTER_BASE44_ADMIN_ROLE: roleName.default("admin"),
+  /** The Base44 role everyone else gets. */
+  ADAPTER_BASE44_MEMBER_ROLE: roleName.default("user"),
+});
+
+/**
+ * An origin, https only (or loopback http when explicitly opted in).
+ * Returns the normalized origin, or pushes an issue and returns null.
+ */
+function parseOrigin(name, value, allowLoopback, issues) {
+  try {
+    const url = new URL(value);
+    if (url.pathname !== "/" || url.search || url.hash || url.username || url.password) {
+      issues.push(`${name}: must be an origin only (no path, query, fragment or credentials)`);
+      return null;
+    }
+    if (url.protocol === "https:") return url.origin;
+    if (url.protocol === "http:" && isLoopbackHost(url.hostname) && allowLoopback) return url.origin;
+    issues.push(`${name}: must be https (http only for loopback, with ADAPTER_ALLOW_INSECURE_LOOPBACK=true)`);
+    return null;
+  } catch {
+    issues.push(`${name}: is not a valid absolute URL`);
+    return null;
+  }
+}
+
+/**
+ * Parse an env-shaped object into the frozen config the adapter runs on.
+ * `{ ok: false, issues }` rather than a throw, so the caller decides how loudly to fail.
+ */
+export function parseAdapterConfig(env) {
+  const parsed = rawEnvSchema.safeParse(env);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      issues: parsed.error.issues.map((issue) => `${issue.path.join(".") || "config"}: ${issue.message}`),
+    };
+  }
+  const raw = parsed.data;
+  const issues = [];
+  const loopback = raw.ADAPTER_ALLOW_INSECURE_LOOPBACK;
+
+  const workspaceOrigin = parseOrigin("ADAPTER_WORKSPACE_ORIGIN", raw.ADAPTER_WORKSPACE_ORIGIN, loopback, issues);
+  const builderOrigin = parseOrigin("ADAPTER_BUILDER_APP_ORIGIN", raw.ADAPTER_BUILDER_APP_ORIGIN, loopback, issues);
+  if (workspaceOrigin && builderOrigin && workspaceOrigin === builderOrigin) {
+    issues.push("ADAPTER_BUILDER_APP_ORIGIN: must differ from ADAPTER_WORKSPACE_ORIGIN");
+  }
+
+  let builder = null;
+  if (raw.ADAPTER_BUILDER === "base44") {
+    for (const name of ["ADAPTER_BASE44_API_BASE", "ADAPTER_BASE44_APP_ID", "ADAPTER_BASE44_API_KEY"]) {
+      if (!raw[name]) issues.push(`${name}: is required when ADAPTER_BUILDER=base44`);
+    }
+    const apiBase = raw.ADAPTER_BASE44_API_BASE
+      ? parseOrigin("ADAPTER_BASE44_API_BASE", raw.ADAPTER_BASE44_API_BASE, loopback, issues)
+      : null;
+    if (raw.ADAPTER_BASE44_ADMIN_ROLE === raw.ADAPTER_BASE44_MEMBER_ROLE) {
+      // Not an error in Base44's eyes, but almost always a mistake: it would
+      // make every member an admin, or every admin a member, silently.
+      issues.push("ADAPTER_BASE44_ADMIN_ROLE: must differ from ADAPTER_BASE44_MEMBER_ROLE");
+    }
+    builder = Object.freeze({
+      name: "base44",
+      apiBase,
+      appId: raw.ADAPTER_BASE44_APP_ID,
+      apiKey: raw.ADAPTER_BASE44_API_KEY,
+      workspaceId: raw.ADAPTER_BASE44_WORKSPACE_ID,
+      target: raw.ADAPTER_BASE44_TARGET,
+      roles: Object.freeze({ admin: raw.ADAPTER_BASE44_ADMIN_ROLE, member: raw.ADAPTER_BASE44_MEMBER_ROLE }),
+    });
+  }
+
+  // Every secret is distinct. A reused key turns one leak into two, and an
+  // embed key equal to the API key would let a browser-visible-adjacent
+  // credential stand in for the platform's.
+  const secrets = [
+    ["ADAPTER_EMBED_KEY", raw.ADAPTER_EMBED_KEY],
+    ["ADAPTER_EMBED_KEY_PREVIOUS", raw.ADAPTER_EMBED_KEY_PREVIOUS],
+    ["ADAPTER_WORKSPACE_API_KEY", raw.ADAPTER_WORKSPACE_API_KEY],
+    ["ADAPTER_SIGNING_KEY", raw.ADAPTER_SIGNING_KEY],
+    ["ADAPTER_SIGNING_KEY_NEXT", raw.ADAPTER_SIGNING_KEY_NEXT],
+    ["ADAPTER_BASE44_API_KEY", raw.ADAPTER_BASE44_API_KEY],
+  ].filter(([, value]) => value);
+  for (let i = 0; i < secrets.length; i += 1) {
+    for (let j = 0; j < i; j += 1) {
+      if (secrets[i][1] === secrets[j][1]) issues.push(`${secrets[i][0]}: must differ from ${secrets[j][0]}`);
+    }
+  }
+
+  if (issues.length > 0) return { ok: false, issues };
+
+  return {
+    ok: true,
+    config: Object.freeze({
+      port: raw.ADAPTER_PORT,
+      slug: raw.ADAPTER_SERVICE_SLUG,
+      displayName: raw.ADAPTER_DISPLAY_NAME,
+      tagline: raw.ADAPTER_TAGLINE,
+      embedKeys: Object.freeze([raw.ADAPTER_EMBED_KEY, raw.ADAPTER_EMBED_KEY_PREVIOUS].filter(Boolean)),
+      workspaceOrigin,
+      workspaceApiKey: raw.ADAPTER_WORKSPACE_API_KEY,
+      signingKeys: Object.freeze([raw.ADAPTER_SIGNING_KEY, raw.ADAPTER_SIGNING_KEY_NEXT].filter(Boolean)),
+      offboardGraceMs: raw.ADAPTER_OFFBOARD_GRACE_HOURS * 60 * 60_000,
+      authorizeTimeoutMs: raw.ADAPTER_AUTHORIZE_TIMEOUT_MS,
+      allowInsecureLoopback: loopback,
+      builderOrigin,
+      builder,
+    }),
+  };
+}

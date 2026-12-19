@@ -3,7 +3,7 @@
 [![CI](https://github.com/XRAY-INC/xray-workspace-app-template/actions/workflows/ci.yml/badge.svg)](https://github.com/XRAY-INC/xray-workspace-app-template/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
-Two small, runnable apps that show how to build for
+Small, runnable apps that show how to build for
 [XRAY Workspace](https://workspace.xray.tech/developers), and how to get the
 hard parts right: identity across a frame boundary, tenant isolation that
 survives a certification harness, and authorization that stops the moment
@@ -15,13 +15,20 @@ Copy the boundaries. Replace the storage.
 | ----------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------- |
 | [`examples/sdui-todo`](./examples/sdui-todo)               | **Server-driven UI.** You return block JSON; the workspace renders it.        | you want the default, fastest path          |
 | [`examples/embedded-team-app`](./examples/embedded-team-app) | **Full-page embed.** The workspace frames a page on your own origin.          | you need your own UI inside the workspace   |
+| [`examples/builder-adapter`](./examples/builder-adapter) | **Apps made in AI builders.** An app from Lovable, Replit, Base44 or Zite, inside the workspace. A proof of concept, tested against stand ins. | you are bringing a builder app into the workspace |
 
-Both serve the whole contract: health, manifest, owner-scoped resources, ⌘K
+All three serve the whole contract: health, manifest, owner-scoped resources, ⌘K
 search, subject merge (folding one person into another when their emails are
 linked), organization export and app offboarding (on by default: hand an
 organization its data, and delete it when it uninstalls you), and the checks
-the workspace's certification harness runs. Neither
+the workspace's certification harness runs. None
 needs a framework or a build step: plain Node.js, `node:test`, and Zod.
+
+**Apps made in AI builders.** If the builder gives you code (Lovable,
+Replit), the app speaks the handshake itself: follow
+[`DIRECT-PATH.md`](./examples/builder-adapter/DIRECT-PATH.md). If it does not
+(Base44, Zite), the [Builder Adapter](./examples/builder-adapter) signs the
+member into the builder's hosted app for you.
 
 ## Quick start
 
@@ -48,6 +55,14 @@ an app; see [its README](./examples/embedded-team-app/README.md)):
 ```bash
 cp examples/embedded-team-app/.env.example examples/embedded-team-app/.env
 npm run start:embedded
+```
+
+Run the Builder Adapter the same way, with its own keys and a builder app's
+settings ([its README](./examples/builder-adapter/README.md)):
+
+```bash
+cp examples/builder-adapter/.env.example examples/builder-adapter/.env
+npm run start:adapter
 ```
 
 ## What it teaches
@@ -81,8 +96,11 @@ held by a test:
 
 ```bash
 npm test                          # unit, security and contract tests (~1s)
-npx playwright install chromium   # once, for the browser test
+npx playwright install chromium   # once, for the browser tests (full Chromium, not --only-shell)
 npm run test:browser              # the embed handshake in real Chromium
+npm run test:adapter:browser      # the Builder Adapter across three sites, cookies allowed and blocked
+npx playwright install webkit     # optional
+npm run test:adapter:browser:webkit  # the same in Playwright WebKit (not Safari)
 npm run typecheck                 # the TypeScript reference modules
 ```
 
