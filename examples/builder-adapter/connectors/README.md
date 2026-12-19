@@ -212,14 +212,18 @@ builder accounts to remove.
 
 ## One app per client
 
-The design is one builder app and one adapter deployment (registration,
-keys, ledger) per client, keyed by the client's `companyId`. Today the adapter
-does **not** check which organization is launching: whoever the Workspace has
-installed the registration for, and the authorize callback allows, gets an
-account in the builder app. So install each client's registration for that
-client's organization only. Whether the adapter should also refuse every other
-`companyId` itself, and whether one adapter should serve many clients, are
-open in
+One builder app and one adapter deployment (registration, keys, ledger) per
+client, keyed by the client's `companyId`, with two locks:
+
+1. The registration lives in the **client's own** Workspace organization, so
+   only that organization can install it.
+2. `ADAPTER_COMPANY_ID` names that organization, and the adapter refuses a
+   launch from any other one (`403 ORG_NOT_ALLOWED`) before the Workspace or
+   the builder is asked.
+
+Either lock alone keeps another organization's members out of the client's
+builder app. The decision, and why one adapter does not serve many clients, is
+in
 [`../../../docs/decisions/0001-builder-adapter-deployment.md`](../../../docs/decisions/0001-builder-adapter-deployment.md).
 
 ## Zite: design note, no code

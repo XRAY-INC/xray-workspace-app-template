@@ -123,6 +123,7 @@ each with its own sentence on the page (a test fails if a code has none):
 | --- | --- |
 | `401 UNAUTHENTICATED`, `401 TOKEN_EXPIRED` | the token failed, or ran out (the page renews it) |
 | `403 TENANT_NOT_ELIGIBLE` | a demo or synthetic organization |
+| `403 ORG_NOT_ALLOWED` | `ADAPTER_COMPANY_ID` is set and the member's organization is another one (checked before the Workspace or the builder is asked) |
 | `403 NOT_AUTHORIZED` | the Workspace said no, just now (the ledger flags `access_revoked`) |
 | `503 AUTHORIZATION_UNAVAILABLE` | the Workspace could not be asked: never an allow |
 | `403 ACCESS_PENDING_IN_APP` | Base44: the member's access request is pending in the app |
@@ -147,6 +148,31 @@ Two things an adapter cannot do, said out loud where they apply:
   `builder-accounts` bucket from the ledger; the builder app's own records
   are exported from the builder.
 
+## One client per deployment, and state that survives a restart
+
+Each client app gets its own deployment
+([ADR 0001](../../docs/decisions/0001-builder-adapter-deployment.md)):
+
+- **Register it in the client's own Workspace organization.** That
+  organization installs it, owns it, and holds it against its own limit of 5
+  registrations. XRAY never registers a client's app under XRAY's
+  organization.
+- **Set `ADAPTER_COMPANY_ID` to that organization.** A launch from any other
+  organization is refused (`403 ORG_NOT_ALLOWED`) before the Workspace or the
+  builder is asked, so a registration installed in the wrong place still
+  cannot create builder accounts. The records routes are not locked:
+  certification reads them with synthetic organizations, which never reach
+  the builder.
+- **Save the state.** `handler.exportState()` returns everything the process
+  must not lose, as JSON: the access records, the ledger, the merge history
+  and the offboarding queue. Pass it back as `initialState` to
+  `createAdapterHandler` on start. A state that is malformed, or that was
+  saved by another app (another slug), stops the start instead of loading
+  half of it. It names people: keep it in the database, never in a log.
+  [`state.test.mjs`](./state.test.mjs) proves a restart loses nothing,
+  including a deletion still due. This reference keeps it in memory; XRAY's
+  private deployment saves it to Postgres.
+
 ## Upkeep: the ledger, reconciliation and the health check
 
 Builders keep their own users, so every account the adapter creates outlives
@@ -155,8 +181,9 @@ the Workspace access behind it. Three pieces keep that honest:
 - [`ledger.mjs`](./ledger.mjs): one entry per organization and email, with
   what was provisioned and a flag when it must change: `access_revoked`,
   `role_change_pending`, `org_offboarded`, `merged_away`, `not_a_member`,
-  `privileged_user`. **In memory here: persist it.** It must outlive an
-  offboarded organization's records, or nobody knows what to remove.
+  `privileged_user`. **In memory here: persist it** (next section). It must
+  outlive an offboarded organization's records, or nobody knows what to
+  remove.
 - [`reconcile.mjs`](./reconcile.mjs): every `ADAPTER_RECONCILE_MINUTES`
   (default 60), removes flagged accounts through the connector where the
   builder has a removal API, and otherwise returns the list to remove or
@@ -322,7 +349,7 @@ Record answers here as they arrive.
 | Base44: live API host, role names, which of the two documented rate limits applies, cookie type, session length | Live test with an XRAY Base44 account | |
 | Base44: is `/embed-tokens` really gone (the rename is from a changelog summary)? | Live test | |
 | Base44: will it add a remove user or change role endpoint? | Base44 | |
-| Should the adapter refuse every `companyId` but its client's, as well as relying on the install? | Workspace team (ADR 0001) | |
+| Should the adapter refuse every `companyId` but its client's, as well as relying on the install? | Tom (ADR 0001) | Yes: `ADAPTER_COMPANY_ID`, 2026-12-19 |
 | Zite: app SSO protocols, custom provider support, terms for agency hosting | Zite sales | |
 | Lovable: can a published app set `frame-ancestors`, and does it keep the handshake files intact on edits? | Live test (XRAY has a Lovable account) | |
 | Replit: default framing behaviour of deployments | Live test | |
@@ -355,7 +382,7 @@ Record answers here as they arrive.
 | [`stand-ins/fake-base44.mjs`](./stand-ins/fake-base44.mjs) | Test only. A fake Base44 with switchable cookie and frame rules, and the cookie probe |
 | [`DIRECT-PATH.md`](./DIRECT-PATH.md), [`direct-path-kit/`](./direct-path-kit) | The direct path for code builders, and the files it copies |
 | [`DEVICE-TEST-PLAN.md`](./DEVICE-TEST-PLAN.md) | The manual run on real browsers, phones and the XRAY apps |
-| [`adapter.test.mjs`](./adapter.test.mjs), [`certification.test.mjs`](./certification.test.mjs), [`config.test.mjs`](./config.test.mjs), [`upkeep.test.mjs`](./upkeep.test.mjs), [`direct-path.test.mjs`](./direct-path.test.mjs) | Unit, certification mirror, config, ledger and health check, the direct path kit |
+| [`adapter.test.mjs`](./adapter.test.mjs), [`certification.test.mjs`](./certification.test.mjs), [`config.test.mjs`](./config.test.mjs), [`upkeep.test.mjs`](./upkeep.test.mjs), [`state.test.mjs`](./state.test.mjs), [`direct-path.test.mjs`](./direct-path.test.mjs) | Unit, certification mirror, config, ledger and health check, saved state, the direct path kit |
 | [`browser.test.mjs`](./browser.test.mjs), [`browser.webkit.test.mjs`](./browser.webkit.test.mjs) | Three real sites in Chromium, and in Playwright WebKit |
 
 The handshake, token verifier, authorize callback and privacy helpers are

@@ -23,6 +23,7 @@ import {
   B44_KEY,
   BUILDER,
   COMPANY_A,
+  COMPANY_B,
   MEMBER,
   NOW_MS,
   NOW_SECONDS,
@@ -32,6 +33,7 @@ import {
   fakeBase44,
   fetchInto,
   config,
+  readToken,
   startAdapter,
   stubAuthorize,
   token,
@@ -192,6 +194,29 @@ describe("launching the builder app", () => {
     }
     assert.equal(base44.calls.provisions, 0);
     assert.equal(authorize.calls.length, 0, "refused before the callback is even asked");
+  });
+
+  test("ADAPTER_COMPANY_ID: a launch from any other organization is refused before the Workspace or the builder is asked", async () => {
+    const authorize = stubAuthorize();
+    const { launch, base44, events, handler } = await startAdapter({ authorize, configOverrides: { companyId: COMPANY_A } });
+    const other = await launch(token({ companyId: COMPANY_B }));
+    assert.equal(other.status, 403);
+    assert.equal(other.body.error.code, "ORG_NOT_ALLOWED");
+    assert.equal(authorize.calls.length, 0, "the callback is not asked for another organization");
+    assert.equal(base44.calls.provisions, 0, "no builder account for another organization");
+    assert.equal(handler.ledger.listAll().length, 0);
+    assert.deepEqual(events.at(-1), { type: "launch_refused", stage: "tenant", reason: "org_not_allowed" });
+    // The client's own organization signs in as before.
+    assert.equal((await launch(token())).status, 200);
+    assert.equal(base44.calls.provisions, 1);
+  });
+
+  test("ADAPTER_COMPANY_ID never locks the records routes: certification's synthetic organizations still read their own rows", async () => {
+    const { asProxy } = await startAdapter({ configOverrides: { companyId: COMPANY_A } });
+    const identity = { email: "jordan.lee.cert01@example.com", companyId: COMPANY_B };
+    const list = await asProxy(`/api/v1/resources?email=${encodeURIComponent(identity.email)}`, readToken(identity));
+    assert.equal(list.status, 200);
+    assert.equal(list.body.data.items.length, 1, "an empty list fails resource_list");
   });
 
   test("a member the Workspace no longer authorizes is refused before the builder is called", async () => {

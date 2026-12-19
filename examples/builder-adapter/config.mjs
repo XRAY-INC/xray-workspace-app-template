@@ -11,6 +11,7 @@
 import { z } from "zod";
 
 import { SERVICE_SLUG_PATTERN, isLoopbackHost } from "../embedded-team-app/config.mjs";
+import { isRealTenant } from "../embedded-team-app/identity-token.mjs";
 import { CREDENTIAL_TYPES } from "./connectors/base44.mjs";
 import { isIdentityProviderHost } from "./connectors/connector.mjs";
 
@@ -83,16 +84,27 @@ const rawEnvSchema = z.object({
   /** How often the provisioning ledger is reconciled, in minutes. */
   ADAPTER_RECONCILE_MINUTES: z.coerce.number().int().min(5).max(1440).default(60),
   /**
-   * An ORDINARY member of the builder app (not its owner or an editor) the
-   * health check signs in to prove a mint still works. Optional; without it
-   * the health check skips the mint and says so.
-   */
-  /**
    * This adapter's own public origin (where /embed is served). Optional; the
    * health check uses it to confirm the builder app lets the adapter frame it.
    */
   ADAPTER_PUBLIC_ORIGIN: z.string().trim().min(8).max(200).optional(),
+  /**
+   * An ORDINARY member of the builder app (not its owner or an editor) the
+   * health check signs in to prove a mint still works. Optional; without it
+   * the health check skips the mint and says so.
+   */
   ADAPTER_HEALTH_MEMBER_EMAIL: z.string().trim().toLowerCase().email().max(254).optional(),
+
+  // ── tenancy ─────────────────────────────────────────────────────────────────
+  /**
+   * The ONE Workspace organization (companyId) whose members may be signed
+   * into the builder app. Optional in this reference; a deployment for a
+   * client sets it (docs/decisions/0001). A launch from any other
+   * organization is refused before the Workspace or the builder is asked.
+   * The records routes are not locked: certification uses synthetic
+   * organizations there, and they never reach the builder.
+   */
+  ADAPTER_COMPANY_ID: z.string().trim().min(1).max(64).optional(),
 });
 
 /**
@@ -144,6 +156,11 @@ export function parseAdapterConfig(env) {
   // DENY), so a builder origin that IS one can never work inside Workspace.
   if (builderOrigin && isIdentityProviderHost(new URL(builderOrigin).hostname)) {
     issues.push("ADAPTER_BUILDER_APP_ORIGIN: is an identity provider's sign in page, which cannot be framed (connectors/README.md)");
+  }
+
+  // A placeholder or synthetic id can never be a client's organization.
+  if (raw.ADAPTER_COMPANY_ID !== undefined && !isRealTenant(raw.ADAPTER_COMPANY_ID)) {
+    issues.push("ADAPTER_COMPANY_ID: must be a real Workspace organization id, not a demo or placeholder");
   }
 
   let builder = null;
@@ -215,6 +232,7 @@ export function parseAdapterConfig(env) {
       reconcileMs: raw.ADAPTER_RECONCILE_MINUTES * 60_000,
       healthMemberEmail: raw.ADAPTER_HEALTH_MEMBER_EMAIL ?? null,
       publicOrigin,
+      companyId: raw.ADAPTER_COMPANY_ID ?? null,
     }),
   };
 }

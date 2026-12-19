@@ -36,6 +36,7 @@ const MESSAGES = {
   TENANT_NOT_ELIGIBLE: "This app isn’t available to this organization.",
   AUTHORIZATION_UNAVAILABLE: "We couldn’t confirm your access just now. Re-open the app in a moment to try again.",
   RATE_LIMITED: "Too many sign ins to this app just now. Try again in a minute.",
+  ORG_NOT_ALLOWED: "This app is set up for a different organization. Open it from the organization it was installed for.",
   ACCESS_PENDING_IN_APP: "Your access to this app is waiting for approval in the app.",
   ROLE_CHANGE_PENDING: "Your role changed and the app hasn’t been updated yet. Ask an organization admin.",
   BUILDER_MISCONFIGURED: "This app isn’t set up to sign people in yet. Ask an organization admin.",

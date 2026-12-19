@@ -11,6 +11,8 @@
  * with the process. A real adapter keeps these rows (and the offboarding queue
  * in privacy.mjs) in a database: they are the audit trail of who was signed
  * into a client's builder app, and an export has to return them.
+ * `exportState()` and the `initial` option carry them across a restart (the
+ * adapter's handle.exportState() gathers every part).
  *
  * Same shape as embedded-team-app/store.mjs, for the same reasons: every
  * accessor takes its scope (tenant AND person) as an argument, so another
@@ -18,6 +20,8 @@
  * separate "certification" store; the harness reads these same rows.
  */
 import { randomUUID } from "node:crypto";
+
+import { z } from "zod";
 
 /** A ceiling on rows per tenant, so a misbehaving caller cannot grow memory forever. */
 const MAX_RECORDS_PER_TENANT = 10_000;
@@ -36,13 +40,42 @@ const MAX_RECORDS_PER_TENANT = 10_000;
  * }} AccessRecord
  */
 
+const isoTime = z.string().datetime();
+/** One exported record, exactly: anything else in a saved state is refused at start up. */
+const accessRecordSchema = z
+  .object({
+    id: z.string().uuid(),
+    companyId: z.string().min(1).max(64),
+    email: z.string().email().max(254),
+    builder: z.string().min(1).max(64),
+    appName: z.string().min(1).max(200),
+    createdAt: isoTime,
+    firstLaunchedAt: isoTime.nullable(),
+    lastLaunchedAt: isoTime.nullable(),
+    launches: z.number().int().min(0),
+  })
+  .strict();
+
 /**
- * @param {{builder: string, appName: string, now?: () => number}} options
+ * @param {{builder: string, appName: string, now?: () => number, initial?: AccessRecord[]}} options
  *   `builder` and `appName` describe the ONE app this adapter fronts.
+ *   `initial` is what `exportState()` returned, to carry the records across a
+ *   restart; a malformed or repeated record throws, so the process never
+ *   starts on data it cannot trust.
  */
-export function createAccessStore({ builder, appName, now = Date.now }) {
+export function createAccessStore({ builder, appName, now = Date.now, initial = [] }) {
   /** @type {Map<string, AccessRecord>} */
   const records = new Map();
+  for (const raw of initial) {
+    const parsed = accessRecordSchema.safeParse(raw);
+    if (!parsed.success) throw new Error("access store: initial state holds a record that is not an access record");
+    const record = parsed.data;
+    if (records.has(record.id)) throw new Error("access store: initial state repeats a record id");
+    if ([...records.values()].some((r) => r.companyId === record.companyId && r.email === record.email)) {
+      throw new Error("access store: initial state holds two records for one person in one organization");
+    }
+    records.set(record.id, Object.freeze(record));
+  }
   const iso = () => new Date(now()).toISOString();
 
   const inTenant = (companyId) => [...records.values()].filter((r) => r.companyId === companyId);
@@ -148,6 +181,11 @@ export function createAccessStore({ builder, appName, now = Date.now }) {
         dropped += 1;
       }
       return { moved, dropped };
+    },
+
+    /** Every record, as plain JSON for a database. Names people: never log it. */
+    exportState() {
+      return [...records.values()].map((record) => ({ ...record }));
     },
 
     /** Every record of one organization, for offboarding. Returns how many went. */

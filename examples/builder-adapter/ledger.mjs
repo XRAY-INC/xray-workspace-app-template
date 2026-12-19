@@ -27,7 +27,9 @@
  * would hide it. Nothing else is kept (no names, no tokens, no links).
  *
  * PERSIST THIS. Like every store in this repository it is a `Map` that dies
- * with the process. The interface is the contract a real store implements.
+ * with the process. `exportState()` and the `initial` option carry it across
+ * a restart; the adapter's handle.exportState() gathers it with everything
+ * else a deployment saves.
  *
  * @typedef {"access_revoked"|"role_change_pending"|"org_offboarded"|"merged_away"|"not_a_member"|"privileged_user"} FlagReason
  * @typedef {{
@@ -54,6 +56,8 @@
  * }} Ledger
  */
 
+import { z } from "zod";
+
 export const FLAG_REASONS = Object.freeze([
   "access_revoked",
   "role_change_pending",
@@ -63,16 +67,37 @@ export const FLAG_REASONS = Object.freeze([
   "privileged_user",
 ]);
 
+const isoTime = z.string().datetime();
+/** One exported entry, exactly as `exportState()` writes it. */
+const ledgerEntrySchema = z
+  .object({
+    companyId: z.string().min(1).max(64),
+    email: z.string().email().max(254),
+    builder: z.string().min(1).max(64),
+    app: z.string().min(1).max(200),
+    heldRole: z.string().max(64).nullable(),
+    wantedRole: z.string().max(64).nullable(),
+    firstProvisionedAt: isoTime,
+    lastProvisionedAt: isoTime,
+    flags: z.array(z.object({ reason: z.enum(FLAG_REASONS), at: isoTime }).strict()).max(FLAG_REASONS.length),
+    history: z
+      .array(z.object({ at: isoTime, event: z.string().min(1).max(64), role: z.string().max(64).nullable().optional() }).strict())
+      .max(50),
+  })
+  .strict();
+
 /** Enough history to see what happened, never enough to grow without bound. */
 const MAX_HISTORY = 50;
 const MAX_ENTRIES = 100_000;
 
 /**
- * @param {{builder: string, app: string, now?: () => number}} options
+ * @param {{builder: string, app: string, now?: () => number, initial?: LedgerEntry[]}} options
  *   `app` names the ONE builder app this adapter fronts (its app id).
+ *   `initial` is what `exportState()` returned, to carry the ledger across a
+ *   restart; a malformed or repeated entry throws.
  * @returns {Ledger}
  */
-export function createLedger({ builder, app, now = Date.now }) {
+export function createLedger({ builder, app, now = Date.now, initial = [] }) {
   /** @type {Map<string, LedgerEntry>} */
   const entries = new Map();
   const iso = () => new Date(now()).toISOString();
@@ -85,6 +110,18 @@ export function createLedger({ builder, app, now = Date.now }) {
     const frozen = Object.freeze(entry);
     entries.set(keyOf(entry.companyId, entry.email), frozen);
     return frozen;
+  }
+
+  for (const raw of initial) {
+    const parsed = ledgerEntrySchema.safeParse(raw);
+    if (!parsed.success) throw new Error("ledger: initial state holds an entry that is not a ledger entry");
+    const entry = parsed.data;
+    if (entries.has(keyOf(entry.companyId, entry.email))) throw new Error("ledger: initial state repeats an entry");
+    put({
+      ...entry,
+      flags: Object.freeze(entry.flags.map((f) => Object.freeze(f))),
+      history: Object.freeze(entry.history.map((h) => Object.freeze(h))),
+    });
   }
 
   function addFlag(entry, reason) {
@@ -175,6 +212,11 @@ export function createLedger({ builder, app, now = Date.now }) {
 
     listAll() {
       return [...entries.values()];
+    },
+
+    /** Every entry, as plain JSON for a database. Names people: never log it. */
+    exportState() {
+      return [...entries.values()].map((entry) => JSON.parse(JSON.stringify(entry)));
     },
   };
 }

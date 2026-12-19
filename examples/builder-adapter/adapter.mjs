@@ -74,6 +74,29 @@ const mergeRequestSchema = z
   })
   .strict();
 
+const STATE_VERSION = 1;
+const savedStateSchema = z
+  .object({
+    version: z.literal(STATE_VERSION),
+    slug: z.string(),
+    exportedAt: z.string().datetime(),
+    // Each list is checked again, entry by entry, by the module that owns it.
+    records: z.array(z.unknown()).max(1_000_000),
+    ledger: z.array(z.unknown()).max(100_000),
+    merges: z.array(z.tuple([z.string().max(400), z.record(z.string(), z.unknown())])).max(5_001),
+    foldedInto: z.array(z.tuple([z.string().max(400), z.string().email().max(254)])).max(1_000_000),
+    offboarding: z.array(z.unknown()).max(100_000),
+  })
+  .strict();
+
+/** A saved state, or a throw: a process never starts on state it cannot trust, or on another app's. */
+export function parseSavedState(value, slug) {
+  const parsed = savedStateSchema.safeParse(value);
+  if (!parsed.success) throw new Error("adapter: initialState is not a saved adapter state (version 1)");
+  if (parsed.data.slug !== slug) throw new Error("adapter: initialState was saved by another app (its slug differs)");
+  return parsed.data;
+}
+
 /** The page the Workspace frames. Only the Workspace may frame it; only the builder may be framed in it. */
 export function embedCsp(config) {
   return [
@@ -272,6 +295,7 @@ async function readJsonBody(req) {
  *   connector: {name: string, appOrigin: string, launch: Function},
  *   store?: ReturnType<typeof createAccessStore>,
  *   ledger?: import("./ledger.mjs").Ledger,   // the provisioning ledger; in memory by default
+ *   initialState?: object,  // what handle.exportState() returned, to carry everything across a restart
  *   authorize?: Function,   // defaults to the real callback; tests stub it
  *   fetchImpl?: typeof fetch, // the authorize callback's and the offboarding ack's fetch
  *   clock?: () => number,   // milliseconds
@@ -283,15 +307,23 @@ export function createAdapterHandler(options) {
   const clock = options.clock ?? Date.now;
   const authorize = options.authorize ?? authorizeRequest;
   const connector = assertConnector(options.connector, config.builderOrigin);
-  const store = options.store ?? createAccessStore({ builder: connector.name, appName: config.displayName ?? "Builder app", now: clock });
+  // A saved state is all or nothing, and only ever this adapter's own: a
+  // state saved by another registration (another slug) is refused, so one
+  // client's records can never be loaded into another client's deployment.
+  const saved = options.initialState === undefined ? null : parseSavedState(options.initialState, config.slug);
+  if (saved && (options.store || options.ledger)) throw new Error("adapter: pass initialState, or store and ledger, not both");
+  const store =
+    options.store ??
+    createAccessStore({ builder: connector.name, appName: config.displayName ?? "Builder app", now: clock, initial: saved?.records });
   const ledger =
-    options.ledger ?? createLedger({ builder: connector.name, app: config.builder?.appId ?? config.builderOrigin, now: clock });
+    options.ledger ??
+    createLedger({ builder: connector.name, app: config.builder?.appId ?? config.builderOrigin, now: clock, initial: saved?.ledger });
   const manifest = buildManifest(config);
   const nowSeconds = () => Math.floor(clock() / 1000);
 
   /** Merge ledger and folded identities, per tenant. Kept durably in a real service: there is no unmerge. */
-  const merges = new Map();
-  const foldedInto = new Map();
+  const merges = new Map(saved?.merges ?? []);
+  const foldedInto = new Map(saved?.foldedInto ?? []);
   const foldKey = (companyId, email) => JSON.stringify([companyId, email]);
 
   /** Everything this process holds for one organization, gone. */
@@ -322,6 +354,7 @@ export function createAdapterHandler(options) {
     fetchImpl,
     graceMs: config.offboardGraceMs,
     log: (level, event, fields) => onEvent({ type: event, level, ...fields }),
+    initialState: saved?.offboarding,
   });
 
   const hasServiceKey = (req) => {
@@ -417,6 +450,13 @@ export function createAdapterHandler(options) {
     if (!isRealTenant(verified.identity.companyId)) {
       onEvent({ type: "launch_refused", stage: "tenant", reason: "synthetic" });
       return fail(res, 403, "TENANT_NOT_ELIGIBLE", "This app does not serve demo or synthetic organizations.");
+    }
+    // One deployment serves ONE client's organization. Anyone else is refused
+    // here, before the Workspace or the builder is asked, so a registration
+    // installed for the wrong organization can never create builder accounts.
+    if (config.companyId && verified.identity.companyId !== config.companyId) {
+      onEvent({ type: "launch_refused", stage: "tenant", reason: "org_not_allowed" });
+      return fail(res, 403, "ORG_NOT_ALLOWED", "This app is set up for another organization.");
     }
 
     // Ask the Workspace what is true NOW. A revoked or demoted member stops here.
@@ -732,6 +772,22 @@ export function createAdapterHandler(options) {
   handle.offboarding = offboarding;
   handle.store = store;
   handle.ledger = ledger;
+  /**
+   * Everything this process must not lose, as plain JSON: the access records,
+   * the ledger, the merge history and the offboarding queue. A deployment
+   * saves it to its database and passes it back as `initialState` on start.
+   * It names people: store it, never log it.
+   */
+  handle.exportState = () => ({
+    version: STATE_VERSION,
+    slug: config.slug,
+    exportedAt: new Date(clock()).toISOString(),
+    records: store.exportState(),
+    ledger: ledger.exportState(),
+    merges: [...merges].map(([key, answer]) => [key, JSON.parse(JSON.stringify(answer))]),
+    foldedInto: [...foldedInto],
+    offboarding: offboarding.exportState(),
+  });
   /** Run reconciliation (reconcile.mjs) over this handler's ledger. `checkMember` is optional. */
   handle.reconcile = ({ checkMember } = {}) => reconcile({ ledger, connector, checkMember, now: clock, onEvent });
   return handle;

@@ -76,6 +76,14 @@ describe("adapter config", () => {
     assert.match(issuesFor({ ADAPTER_RECONCILE_MINUTES: "1" }), /ADAPTER_RECONCILE_MINUTES/);
   });
 
+  test("ADAPTER_COMPANY_ID: optional, and when set it must be a real organization id", () => {
+    assert.equal(parseAdapterConfig(ENV).config.companyId, null);
+    assert.equal(parseAdapterConfig({ ...ENV, ADAPTER_COMPANY_ID: "org-0000aaaa1111bbbb" }).config.companyId, "org-0000aaaa1111bbbb");
+    for (const bad of ["demo", "demo-acme1234", "probe-12345678", "short", "has spaces in it", "x".repeat(65)]) {
+      assert.match(issuesFor({ ADAPTER_COMPANY_ID: bad }), /ADAPTER_COMPANY_ID/, bad);
+    }
+  });
+
   test("the parsed config boots a real handler with the configured connector", () => {
     const { config } = parseAdapterConfig(ENV);
     const handler = createAdapterHandler({ config, connector: connectorFromConfig(config) });

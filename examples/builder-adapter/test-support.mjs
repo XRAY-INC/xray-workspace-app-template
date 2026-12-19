@@ -112,16 +112,27 @@ export async function closeAll() {
  * Start the adapter on loopback. Returns helpers that call it the way the
  * page (`asPage`) and the workspace proxy or certification harness (`asProxy`) do.
  */
-export async function startAdapter({ authorize = stubAuthorize(), connector, fake, roles, clock = () => NOW_MS, ackFetch, ledger } = {}) {
+export async function startAdapter({
+  authorize = stubAuthorize(),
+  connector,
+  fake,
+  roles,
+  clock = () => NOW_MS,
+  ackFetch,
+  ledger,
+  configOverrides = {},
+  initialState,
+} = {}) {
   const base44 = fake ?? createFakeBase44({ apiKey: B44_KEY, workspaceId: B44_WORKSPACE, appId: "app123", publicOrigin: BUILDER, now: clock });
   const fetchImpl = fetchInto(base44);
   const conn = connector ?? createBase44Connector({ ...base44Options(), roles, fetchImpl });
   const events = [];
   const handler = createAdapterHandler({
-    config,
+    config: { ...config, ...configOverrides },
     connector: conn,
     authorize,
     ledger,
+    initialState,
     clock,
     fetchImpl: ackFetch,
     onEvent: (e) => events.push(e),
