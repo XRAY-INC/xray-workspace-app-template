@@ -21,28 +21,34 @@ finish, though the links explain why each rule exists.
 
 ---
 
-## 1. Add three files, and never edit them
+## 1. Copy the kit, and never edit it
 
-Copy them from this repository into the app, unchanged:
+Copy the folder [`direct-path-kit/`](./direct-path-kit) into the app as
+`workspace-kit/`, unchanged:
 
 | File | Goes | Does |
 | --- | --- | --- |
-| [`embedded-team-app/public/protocol.mjs`](../embedded-team-app/public/protocol.mjs) | the browser (served as a static file) | announces `ready`, accepts the token only from the Workspace origin **and** the parent window |
-| [`embedded-team-app/identity-token.mjs`](../embedded-team-app/identity-token.mjs) | the server | verifies the token: HS256 only, constant time, issuer, audience, at most 300 seconds, no grace |
-| [`embedded-team-app/authorize.mjs`](../embedded-team-app/authorize.mjs) | the server | asks the Workspace what is true **now**, and fails closed on everything |
+| `protocol.mjs` | the browser (served as a static file) | announces `ready`, accepts the token only from the Workspace origin **and** the parent window |
+| `identity-token.mjs` | the server | verifies the token: HS256 only, constant time, issuer, audience, at most 300 seconds, no grace |
+| `authorize.mjs` | the server | asks the Workspace what is true **now**, and fails closed on everything |
+| `workspace-gate.mjs` | the server | the one function every API route calls (section 3) |
 
-`identity-token.mjs` needs `node:crypto`; `authorize.mjs` needs `zod`. Both
-are plain ES modules with no other dependency.
+The first three are byte for byte the reference's
+([`embedded-team-app`](../embedded-team-app)); a test in this repository fails
+if they ever differ. The kit needs `node:crypto` and `zod`, nothing else.
+[`direct-path-kit/README.md`](./direct-path-kit/README.md) has the notes for
+each builder (where the server code runs, how to set the frame header, which
+built in sign in to leave off).
 
-**These files are the part the client must not change.** Put a comment at the
-top of each, and tell the builder's AI the same (the prompt in section 5 does).
-If a later edit in the builder rewrites them, sign in breaks or, worse, stops
-checking. The checklist in section 6 catches it.
+**The kit is the part the client must not change.** Put a comment at the
+top of each file, and tell the builder's AI the same (the prompt in section 5
+does). If a later edit in the builder rewrites them, sign in breaks or, worse,
+stops checking. The checklist in section 6 catches it.
 
 ## 2. The page: hand the token to your own server only
 
 ```js
-import { acceptTokenMessage, readyMessage } from "./protocol.mjs";
+import { acceptTokenMessage, readyMessage } from "./workspace-kit/protocol.mjs";
 
 const WORKSPACE = "https://workspace.xray.tech"; // exactly the origin, from config
 let token = null; // memory only: never the URL, storage, cookies or a log
@@ -67,48 +73,24 @@ builder's AI asks how.
 
 ## 3. The server: verify on every call, authorize before writes
 
-Every API route the page calls goes through one gate. The shape, for any
-Node style server (Express, Hono, a Replit server, a Supabase edge function):
+Every API route the page calls goes through the kit's gate. Build it once, at
+start up, from the app's own settings (it throws at start up if a setting is
+missing or wrong, rather than letting requests through unchecked):
 
 ```js
-import { isRealTenant, verifyIdentityToken } from "./identity-token.mjs";
-import { authorizeRequest } from "./authorize.mjs";
+import { createWorkspaceGate } from "./workspace-kit/workspace-gate.mjs";
 
-const config = {
-  slug: process.env.WORKSPACE_SLUG,                 // your registered slug
+const gate = createWorkspaceGate({
+  slug: process.env.WORKSPACE_SLUG,                 // your registered app id
   embedKeys: [process.env.WORKSPACE_EMBED_KEY],     // verification only
   workspaceOrigin: "https://workspace.xray.tech",
   workspaceApiKey: process.env.WORKSPACE_API_KEY,   // server only, never in the page
-  authorizeTimeoutMs: 2000,
-};
+});
 
-/** Returns { access } or { status, code }. `write` = anything that changes data or reads someone else's. */
-export async function gate(req, { write = false } = {}) {
-  const match = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "");
-  if (!match) return { status: 401, code: "UNAUTHENTICATED" };
-  const verified = verifyIdentityToken(match[1], {
-    secrets: config.embedKeys,
-    audience: config.slug,
-    now: Math.floor(Date.now() / 1000),
-  });
-  if (!verified.ok) return { status: 401, code: verified.reason === "expired" ? "TOKEN_EXPIRED" : "UNAUTHENTICATED" };
-  const { identity } = verified; // identity.email and identity.companyId are the ONLY identity you use
-  // An org-export token is for the organization export and nothing else; never a way in.
-  if (identity.scope.includes("org-export")) return { status: 403, code: "SCOPE_INSUFFICIENT" };
-  // A demo or placeholder organization is never a tenant: store and read nothing under it.
-  if (!isRealTenant(identity.companyId)) return { status: 403, code: "TENANT_NOT_ELIGIBLE" };
-
-  if (!write) return { access: { email: identity.email, companyId: identity.companyId, isAdmin: false } };
-
-  if (!identity.scope.some((s) => s === "write" || s === "embed")) return { status: 403, code: "SCOPE_INSUFFICIENT" };
-  const now = await authorizeRequest({ token: match[1], identity, config, clock: Date.now });
-  if (!now.ok) {
-    if (now.reason === "expired") return { status: 401, code: "TOKEN_EXPIRED" };
-    if (now.reason === "forbidden") return { status: 403, code: "NOT_AUTHORIZED" };
-    return { status: 503, code: "AUTHORIZATION_UNAVAILABLE" };
-  }
-  return { access: now.access }; // now.access.isAdmin is the CURRENT role
-}
+// In every route. `write`: anything that changes data, or reads someone else's.
+const checked = await gate(req, { write: true });
+if (checked.status) return res.status(checked.status).json({ error: { code: checked.code, message: "Not allowed." } });
+const { email, companyId, isAdmin } = checked.access; // the ONLY identity you use
 ```
 
 The rules this keeps, and the reference that answers each the same way
@@ -155,7 +137,7 @@ value = "frame-ancestors https://workspace.xray.tech"
 
 ## 5. A prompt for the builder's AI
 
-Paste this into Lovable's or Replit's chat, after uploading the three files.
+Paste this into Lovable's or Replit's chat, after uploading the kit's four files.
 Replace the two bracketed values.
 
 ```text
@@ -164,11 +146,13 @@ inside a Workspace frame and get the signed in person from it. Make ONLY the
 changes below and do not change anything else in the app: no screens, no
 styles, no data model, no other logic.
 
-1. Add these three files exactly as uploaded, byte for byte. Never edit,
-   reformat, rename, "improve" or regenerate them, now or in any later change:
-   - public/protocol.mjs        (served to the browser as a static file)
-   - server/identity-token.mjs  (server only)
-   - server/authorize.mjs       (server only)
+1. Add these four files exactly as uploaded, byte for byte, in one folder
+   named workspace-kit. Never edit, reformat, rename, "improve" or regenerate
+   them, now or in any later change:
+   - workspace-kit/protocol.mjs        (served to the browser as a static file)
+   - workspace-kit/identity-token.mjs  (server only)
+   - workspace-kit/authorize.mjs       (server only)
+   - workspace-kit/workspace-gate.mjs  (server only)
    Put this comment at the top of each: "Workspace sign in. Do not edit."
 
 2. In the browser, on start up: import readyMessage and acceptTokenMessage
@@ -187,16 +171,16 @@ styles, no data model, no other logic.
    without success, stop and show: "Your workspace session has ended.
    Re-open this app from the workspace."
 
-4. On the server, add one function, gate(req, {write}), used by EVERY API
-   route. It reads the Bearer token, verifies it with verifyIdentityToken
-   from identity-token.mjs (secrets: [WORKSPACE_EMBED_KEY], audience:
-   [your-slug], now: current time in whole seconds) and answers 401 if that
-   fails. The signed in person is identity.email and identity.companyId from
-   the verified token and nothing else: never take an email, a user id, an
-   organization or a role from the request body, the query or a header.
-   For any route that writes or reads another person's data, also call
-   authorizeRequest from authorize.mjs, and answer 403 if it is refused and
-   503 if it fails for any other reason. Never cache its answer.
+4. On the server, at start up, build one gate with createWorkspaceGate from
+   workspace-gate.mjs (slug: [your-slug], embedKeys: [WORKSPACE_EMBED_KEY],
+   workspaceOrigin: [https://workspace.xray.tech], workspaceApiKey:
+   WORKSPACE_API_KEY). EVERY API route calls await gate(req, {write}) first,
+   with write true for anything that changes data or reads another person's.
+   If the answer has a status, answer with that status and its code and stop.
+   Otherwise the signed in person is answer.access.email and
+   answer.access.companyId and nothing else: never take an email, a user id,
+   an organization or a role from the request body, the query or a header.
+   Never cache the gate's answer.
 
 5. Scope every database query by BOTH companyId and email from the token.
    A record that belongs to someone else answers 404, the same as one that
@@ -210,7 +194,7 @@ styles, no data model, no other logic.
    Content-Security-Policy: frame-ancestors [https://workspace.xray.tech]
    and make sure no X-Frame-Options header is sent.
 
-When you are done, list every file you changed and confirm the three
+When you are done, list every file you changed and confirm the four
 Workspace files are unchanged.
 ```
 
@@ -220,7 +204,7 @@ Give this to the client.
 
 | Safe to change in the builder, any time | Breaks sign in, or quietly stops checking it |
 | --- | --- |
-| Screens, layout, colours, text and labels | Editing, regenerating or deleting the three Workspace files |
+| Screens, layout, colours, text and labels | Editing, regenerating or deleting any file in `workspace-kit/` |
 | New pages, fields, tables and workflows | Adding a login screen, or "Sign in with Google" in front of the app |
 | Business logic inside a route, after `gate` | Removing `gate` from a route, or adding a route without it |
 | Adding integrations (email, payments) server side | Reading the user from the request instead of the token |
@@ -234,12 +218,12 @@ happened. Ask XRAY before the next edit.
 
 ## 7. Register it, and certify it
 
-The three files sign people in. To be **listed** in Workspace, the app also
+The kit signs people in. To be **listed** in Workspace, the app also
 serves the contract every app serves (the reference serves all of it):
 `/api/v1/health`, `ready`, `manifest`, owner scoped `/api/v1/resources`,
 `/api/v1/search` and `/api/v1/search/items/{id}`, `/api/v1/subject/merge`,
 and the two privacy routes from
-[`privacy.mjs`](../embedded-team-app/privacy.mjs) (a fourth file, also not to
+[`privacy.mjs`](../embedded-team-app/privacy.mjs) (one more file, also not to
 edit). See [`docs/contract.md`](../../docs/contract.md). Then:
 
 1. Register the slug in the Developer Portal (`/developer`) as an
@@ -257,6 +241,8 @@ edit). See [`docs/contract.md`](../../docs/contract.md). Then:
 | Question | Answered by |
 | --- | --- |
 | Can a published Lovable app set `frame-ancestors`, and does it send `X-Frame-Options` by default? | Live test (XRAY has a Lovable account) |
-| Does Lovable keep the three files byte for byte across later AI edits? | Live test: republish after an unrelated change and diff them |
+| Does Lovable keep the kit byte for byte across later AI edits? | Live test: republish after an unrelated change and diff them |
 | Lovable's backend runs on Supabase edge functions (Deno). Do `node:crypto` and `zod` import cleanly there? | Live test |
 | What do Replit autoscale deployments frame by default? | Live test |
+| Bolt, v0, FlutterFlow and WeWeb: where does exported server code run, and can it set `frame-ancestors`? | Live test per builder (see the kit's README) |
+| Google Apps Script: does a script page reach the Workspace frame as `window.parent` through HtmlService's own frames? | Live test. If yes, this path; if not, an adapter launch token |

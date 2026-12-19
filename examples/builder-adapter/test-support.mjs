@@ -22,6 +22,22 @@ export const B44_KEY = "base44-api-key-for-tests-only-not-real";
 export const WORKSPACE = "https://workspace.xray.tech";
 export const BUILDER = "https://builder.example.test";
 export const APP_NAME = "Order tracker";
+export const B44_WORKSPACE = "ws_tests_only";
+
+/** The Base44 connector's options in tests: a personal access token, as on the Builder plan. */
+export const base44Options = (overrides = {}) => ({
+  apiBase: BUILDER,
+  appId: "app123",
+  apiKey: B44_KEY,
+  credential: "personal_access_token",
+  workspaceId: B44_WORKSPACE,
+  appOrigin: BUILDER,
+  ...overrides,
+});
+
+/** The Base44 stand-in as the tests use it. */
+export const fakeBase44 = (overrides = {}) =>
+  createFakeBase44({ apiKey: B44_KEY, workspaceId: B44_WORKSPACE, appId: "app123", publicOrigin: BUILDER, now: () => NOW_MS, ...overrides });
 export const COMPANY_A = "org-0000aaaa1111bbbb";
 export const COMPANY_B = "org-9999zzzz8888yyyy";
 export const MEMBER = "member@example.com";
@@ -96,17 +112,16 @@ export async function closeAll() {
  * Start the adapter on loopback. Returns helpers that call it the way the
  * page (`asPage`) and the workspace proxy or certification harness (`asProxy`) do.
  */
-export async function startAdapter({ authorize = stubAuthorize(), connector, fake, roles, clock = () => NOW_MS, ackFetch } = {}) {
-  const base44 = fake ?? createFakeBase44({ apiKey: B44_KEY, appId: "app123", publicOrigin: BUILDER, now: clock });
+export async function startAdapter({ authorize = stubAuthorize(), connector, fake, roles, clock = () => NOW_MS, ackFetch, ledger } = {}) {
+  const base44 = fake ?? createFakeBase44({ apiKey: B44_KEY, workspaceId: B44_WORKSPACE, appId: "app123", publicOrigin: BUILDER, now: clock });
   const fetchImpl = fetchInto(base44);
-  const conn =
-    connector ??
-    createBase44Connector({ apiBase: BUILDER, appId: "app123", apiKey: B44_KEY, appOrigin: BUILDER, roles, fetchImpl });
+  const conn = connector ?? createBase44Connector({ ...base44Options(), roles, fetchImpl });
   const events = [];
   const handler = createAdapterHandler({
     config,
     connector: conn,
     authorize,
+    ledger,
     clock,
     fetchImpl: ackFetch,
     onEvent: (e) => events.push(e),

@@ -43,6 +43,8 @@ import {
 } from "../embedded-team-app/privacy.mjs";
 import { themeFromSearch } from "../embedded-team-app/public/protocol.mjs";
 import { assertConnector, checkLaunchAnswer } from "./connectors/connector.mjs";
+import { createLedger } from "./ledger.mjs";
+import { reconcile } from "./reconcile.mjs";
 import { createAccessStore } from "./store.mjs";
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
@@ -50,6 +52,7 @@ const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const STATIC = new Map([
   ["/embed/protocol.mjs", [here("../embedded-team-app/public/protocol.mjs"), "text/javascript; charset=utf-8"]],
   ["/embed/adapter-client.mjs", [here("./public/adapter-client.mjs"), "text/javascript; charset=utf-8"]],
+  ["/embed/window-client.mjs", [here("./public/window-client.mjs"), "text/javascript; charset=utf-8"]],
   ["/embed/adapter.css", [here("./public/adapter.css"), "text/css; charset=utf-8"]],
 ]);
 
@@ -83,6 +86,43 @@ export function embedCsp(config) {
     "form-action 'none'",
     `frame-ancestors ${config.workspaceOrigin}`,
   ].join("; ");
+}
+
+/**
+ * The hand-off page for "Open in a new window": top level, never framed. It
+ * takes the sign in link from the adapter frame that opened it, cuts
+ * window.opener, and navigates itself to the builder app.
+ */
+export function windowCsp() {
+  return [
+    "default-src 'none'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+}
+
+function windowHtml(config) {
+  const name = escapeAttr(config.displayName ?? "Builder app");
+  return `<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="xray-builder-origin" content="${escapeAttr(config.builderOrigin)}" />
+    <title>${name}</title>
+    <link rel="stylesheet" href="/embed/adapter.css" />
+    <script type="module" src="/embed/window-client.mjs"></script>
+  </head>
+  <body>
+    <main>
+      <h1 class="sr-only">${name}</h1>
+      <p id="status" role="status">Signing you in…</p>
+    </main>
+  </body>
+</html>`;
 }
 
 /**
@@ -154,6 +194,10 @@ function embedHtml(config, theme) {
     <main>
       <h1 class="sr-only">${name}</h1>
       <p id="status" role="status">Signing you in…</p>
+      <p id="fallback" hidden>
+        <span>Signed out in this frame?</span>
+        <button id="open-window" type="button">Open in a new window</button>
+      </p>
       <iframe id="app" title="${name}" hidden
               sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-downloads"
               referrerpolicy="no-referrer"></iframe>
@@ -227,6 +271,7 @@ async function readJsonBody(req) {
  *            builderOrigin: string, displayName?: string, tagline?: string},
  *   connector: {name: string, appOrigin: string, launch: Function},
  *   store?: ReturnType<typeof createAccessStore>,
+ *   ledger?: import("./ledger.mjs").Ledger,   // the provisioning ledger; in memory by default
  *   authorize?: Function,   // defaults to the real callback; tests stub it
  *   fetchImpl?: typeof fetch, // the authorize callback's and the offboarding ack's fetch
  *   clock?: () => number,   // milliseconds
@@ -239,6 +284,8 @@ export function createAdapterHandler(options) {
   const authorize = options.authorize ?? authorizeRequest;
   const connector = assertConnector(options.connector, config.builderOrigin);
   const store = options.store ?? createAccessStore({ builder: connector.name, appName: config.displayName ?? "Builder app", now: clock });
+  const ledger =
+    options.ledger ?? createLedger({ builder: connector.name, app: config.builder?.appId ?? config.builderOrigin, now: clock });
   const manifest = buildManifest(config);
   const nowSeconds = () => Math.floor(clock() / 1000);
 
@@ -250,6 +297,10 @@ export function createAdapterHandler(options) {
   /** Everything this process holds for one organization, gone. */
   function purgeTenant(companyId) {
     const deleted = store.removeTenant(companyId);
+    // The builder accounts are NOT deleted by this: they live in the builder.
+    // Their ledger entries stay, flagged, until someone removes them there.
+    const toRemove = ledger.flagTenant(companyId, "org_offboarded");
+    if (toRemove > 0) onEvent({ type: "builder_accounts_to_remove", reason: "org_offboarded", count: toRemove });
     for (const map of [merges, foldedInto]) {
       for (const key of map.keys()) if (JSON.parse(key)[0] === companyId) map.delete(key);
     }
@@ -258,7 +309,7 @@ export function createAdapterHandler(options) {
       // Told to the workspace with the ack, because it is true and nobody
       // else will say it: the adapter cannot delete the builder app's own
       // accounts or records. Whoever owns the builder app does that.
-      note: `Removed the adapter's app access records. Accounts and data inside the ${connector.name} app itself are not deleted by the adapter.`,
+      note: `Removed the adapter's app access records. Accounts and data inside the ${connector.name} app itself are not deleted by the adapter; ${toRemove} builder account(s) are flagged for removal by the app's owner.`,
     };
   }
 
@@ -321,6 +372,18 @@ export function createAdapterHandler(options) {
     launches: record.launches,
   });
 
+  /** A provisioning ledger entry, for the organization export. */
+  const ledgerView = (entry) => ({
+    member: entry.email,
+    builder: entry.builder,
+    app: entry.app,
+    heldRole: entry.heldRole,
+    wantedRole: entry.wantedRole,
+    firstProvisionedAt: entry.firstProvisionedAt,
+    lastProvisionedAt: entry.lastProvisionedAt,
+    flags: entry.flags.map((f) => f.reason),
+  });
+
   /** One access record as a ⌘K result. The link opens the app inside the workspace. */
   const searchResult = (record, score) => ({
     id: record.id,
@@ -366,6 +429,12 @@ export function createAdapterHandler(options) {
       // OUT, which is still a refusal but not one to blame on the member's
       // access (the same split as embedded-team-app's `authenticate`).
       if (current.reason === "forbidden") {
+        // A builder account made for this member earlier is now one they
+        // should not have. The launch is refused either way; the flag is so
+        // someone removes the account in the builder.
+        if (ledger.flag(verified.identity.companyId, verified.identity.email, "access_revoked")) {
+          onEvent({ type: "builder_accounts_to_remove", reason: "access_revoked", count: 1 });
+        }
         return fail(res, 403, "NOT_AUTHORIZED", "Your workspace access to this app has changed.");
       }
       return fail(res, 503, "AUTHORIZATION_UNAVAILABLE", "Could not confirm your access. Try again.");
@@ -377,22 +446,41 @@ export function createAdapterHandler(options) {
     } catch {
       answer = { ok: false, reason: "connector_threw" };
     }
+    // Whatever the outcome, write down what the builder now holds for this
+    // member: that is the provisioning ledger, and it is how revocations,
+    // role changes and offboarding get carried into the builder by hand.
+    if (answer.provision) {
+      const { companyId, email } = current.access;
+      ledger.recordProvision({ companyId, email, ...answer.provision });
+      if (answer.provision.heldRole !== answer.provision.wantedRole) {
+        onEvent({ type: "builder_role_change_pending", builder: connector.name, companyId });
+      }
+      if (!answer.ok && answer.reason.endsWith("privileged_user")) ledger.flag(companyId, email, "privileged_user");
+    }
     // Re-check at the last moment: the connector's round trips took time.
     if (clock() >= current.access.expiresAtMs) {
       return fail(res, 401, "TOKEN_EXPIRED", "That workspace token expired before you could be signed in.");
     }
     if (!answer.ok) {
-      onEvent({ type: "launch_refused", stage: "connector", reason: answer.reason });
-      if (answer.kind === "rate_limited") {
-        return fail(res, 429, "RATE_LIMITED", "Too many sign ins to this app just now. Try again in a minute.", {
-          "retry-after": String(RATE_LIMIT_RETRY_SECONDS),
-        });
+      onEvent({ type: "launch_refused", stage: "connector", reason: answer.reason, ...(answer.kind ? { kind: answer.kind } : {}) });
+      switch (answer.kind) {
+        case "rate_limited":
+          return fail(res, 429, "RATE_LIMITED", "Too many sign ins to this app just now. Try again in a minute.", {
+            "retry-after": String(RATE_LIMIT_RETRY_SECONDS),
+          });
+        case "pending_access":
+          return fail(res, 403, "ACCESS_PENDING_IN_APP", "Your access request is waiting for approval in the app.");
+        case "role_change":
+          return fail(res, 409, "ROLE_CHANGE_PENDING", "Your role changed and the app has not been updated yet.");
+        case "operator":
+          return fail(res, 502, "BUILDER_MISCONFIGURED", "This app is not set up to sign people in yet.");
+        default:
+          return fail(res, 502, "BUILDER_UNAVAILABLE", "The app could not sign you in.");
       }
-      return fail(res, 502, "BUILDER_UNAVAILABLE", "The app could not sign you in.");
     }
     store.recordLaunch(current.access.companyId, current.access.email);
     onEvent({ type: "launched", builder: connector.name, companyId: current.access.companyId });
-    return ok(res, { launchUrl: answer.launchUrl });
+    return ok(res, { launchUrl: answer.launchUrl, ...(answer.expiresInSeconds ? { expiresIn: answer.expiresInSeconds } : {}) });
   }
 
   async function subjectMerge(req, res) {
@@ -439,6 +527,11 @@ export function createAdapterHandler(options) {
     const changed = result.moved + result.dropped > 0;
     const status = changed || alreadyFolded ? "done" : "nothing_to_merge";
     if (status === "done") {
+      // The builder still has accounts under the absorbed emails. They are
+      // orphans now: flag them, so they are removed in the builder.
+      for (const email of fromEmails) if (ledger.flag(companyId, email, "merged_away")) {
+        onEvent({ type: "builder_accounts_to_remove", reason: "merged_away", count: 1 });
+      }
       for (const email of fromEmails) foldedInto.set(foldKey(companyId, email), toEmail);
       for (const [key, survivor] of foldedInto) if (fromEmails.includes(survivor)) foldedInto.set(key, toEmail);
     }
@@ -478,14 +571,18 @@ export function createAdapterHandler(options) {
       return fail(res, 403, "FORBIDDEN", "That token is not for this organization.");
     }
     const rows = store.listTenant(request.orgId).map(recordView);
+    const accounts = ledger.listTenant(request.orgId).map(ledgerView);
     const page = exportPage({
       service: config.slug,
-      buckets: [{ key: "app-access", label: "App access", rows }],
+      buckets: [
+        { key: "app-access", label: "App access", rows },
+        { key: "builder-accounts", label: "Builder app accounts", rows: accounts },
+      ],
       cursor: request.cursor,
       now: clock(),
     });
     if (!page) return fail(res, 400, "VALIDATION_ERROR", "That cursor was not issued here.");
-    onEvent({ type: "org_export", requestId: request.requestId, rows: rows.length });
+    onEvent({ type: "org_export", requestId: request.requestId, rows: rows.length + accounts.length });
     return ok(res, page);
   }
 
@@ -533,6 +630,14 @@ export function createAdapterHandler(options) {
         ...SECURITY_HEADERS,
       });
       return res.end(html);
+    }
+    if (method === "GET" && path === "/embed/window") {
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": windowCsp(),
+        ...SECURITY_HEADERS,
+      });
+      return res.end(windowHtml(config));
     }
     if (method === "GET" && STATIC.has(path)) {
       const [file, type] = STATIC.get(path);
@@ -626,5 +731,8 @@ export function createAdapterHandler(options) {
   // The offboarding queue: the entry point runs `runDue()` every minute; tests drive it by hand.
   handle.offboarding = offboarding;
   handle.store = store;
+  handle.ledger = ledger;
+  /** Run reconciliation (reconcile.mjs) over this handler's ledger. `checkMember` is optional. */
+  handle.reconcile = ({ checkMember } = {}) => reconcile({ ledger, connector, checkMember, now: clock, onEvent });
   return handle;
 }

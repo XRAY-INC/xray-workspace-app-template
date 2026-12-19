@@ -24,6 +24,8 @@ const ENV = Object.freeze({
   ADAPTER_BASE44_API_BASE: "https://api.builder.example.test",
   ADAPTER_BASE44_APP_ID: "app123",
   ADAPTER_BASE44_API_KEY: "base44-api-key-for-tests-only-not-real",
+  ADAPTER_BASE44_CREDENTIAL: "personal_access_token",
+  ADAPTER_BASE44_WORKSPACE_ID: "ws_tests_only",
 });
 
 const issuesFor = (overrides) => {
@@ -42,6 +44,36 @@ describe("adapter config", () => {
     assert.deepEqual(config.builder.roles, { admin: "admin", member: "user" });
     assert.equal(config.builder.target, "live_site");
     assert.ok(Object.isFrozen(config));
+  });
+
+  test("Base44 needs the credential type and workspace id, and the type is never guessed", () => {
+    assert.match(issuesFor({ ADAPTER_BASE44_CREDENTIAL: undefined }), /ADAPTER_BASE44_CREDENTIAL: is required/);
+    assert.match(issuesFor({ ADAPTER_BASE44_CREDENTIAL: "password" }), /ADAPTER_BASE44_CREDENTIAL/);
+    assert.match(issuesFor({ ADAPTER_BASE44_WORKSPACE_ID: undefined }), /ADAPTER_BASE44_WORKSPACE_ID: is required/);
+    const { config } = parseAdapterConfig({ ...ENV, ADAPTER_BASE44_CREDENTIAL: "workspace_api_key" });
+    assert.equal(config.builder.credential, "workspace_api_key");
+  });
+
+  test("an identity provider's sign in page is never the builder origin: it cannot be framed", () => {
+    for (const origin of [
+      "https://accounts.google.com",
+      "https://login.microsoftonline.com",
+      "https://LOGIN.LIVE.COM",
+      "https://appleid.apple.com",
+      "https://eu.login.microsoftonline.com",
+    ]) {
+      assert.match(issuesFor({ ADAPTER_BUILDER_APP_ORIGIN: origin }), /identity provider/, origin);
+    }
+    // A look-alike that is not one of them is just an origin.
+    assert.equal(parseAdapterConfig({ ...ENV, ADAPTER_BUILDER_APP_ORIGIN: "https://accounts.google.com.example.test" }).ok, true);
+  });
+
+  test("upkeep settings: reconcile interval bounded, health member optional and normalized", () => {
+    const { config } = parseAdapterConfig({ ...ENV, ADAPTER_HEALTH_MEMBER_EMAIL: "Health.Check@Example.com" });
+    assert.equal(config.reconcileMs, 60 * 60_000);
+    assert.equal(config.healthMemberEmail, "health.check@example.com");
+    assert.equal(parseAdapterConfig(ENV).config.healthMemberEmail, null);
+    assert.match(issuesFor({ ADAPTER_RECONCILE_MINUTES: "1" }), /ADAPTER_RECONCILE_MINUTES/);
   });
 
   test("the parsed config boots a real handler with the configured connector", () => {

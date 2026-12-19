@@ -1,17 +1,23 @@
 # builder-adapter
 
-A reference for putting an app made in an AI builder (Lovable, Replit,
-Base44, Zite) inside XRAY Workspace, behind the Workspace sign in, while the
-client keeps editing it in the builder.
+A reference for putting an app made in an AI builder (Base44, Lovable,
+Replit and others) inside XRAY Workspace, behind the Workspace sign in, while
+the client keeps editing it in the builder.
 
 ```bash
-npm run test:adapter                  # the adapter's rules, the certification mirror, config (~1s)
-npm run test:adapter:browser          # three real sites in full Chromium (~20s)
+npm run test:adapter                  # rules, certification mirror, config, upkeep, the direct path kit (~2s)
+npm run test:adapter:browser          # three real sites in full Chromium (~25s)
 npm run test:adapter:browser:webkit   # the same in Playwright WebKit, which is NOT Safari (~15s)
 
 cp examples/builder-adapter/.env.example examples/builder-adapter/.env   # fill it in, then
 npm run start:adapter
+npm run adapter:health                # can the builder app still be opened inside Workspace?
 ```
+
+**Where it runs is not decided.** Template only, a standalone XRAY service,
+or both: see
+[`docs/decisions/0001-builder-adapter-deployment.md`](../../docs/decisions/0001-builder-adapter-deployment.md)
+(awaiting decision).
 
 **Naming.** This middleware is the *Builder Adapter*. It is not Bridge, XRAY's task product.
 
@@ -26,15 +32,19 @@ against the real services. What that proves and what it does not is below.
 
 | Builder | Path | How the member gets signed in | Evidence so far |
 | --- | --- | --- | --- |
-| **Lovable** | Direct | The app itself speaks the Workspace embed handshake, exactly like [`embedded-team-app`](../embedded-team-app) | Docs read. Real test next (see checklist) |
-| **Replit** | Direct | Same as Lovable | Docs read |
+| **Lovable**, **Replit** (and likely Bolt, v0, FlutterFlow, WeWeb) | Direct | The app itself speaks the Workspace embed handshake, exactly like [`embedded-team-app`](../embedded-team-app) | Docs read. Real test next (see checklist) |
 | **Base44** | Adapter | The adapter verifies the Workspace member, then asks Base44 for a one time sign in link | Proven against a stand in, below |
-| **Zite** | Adapter, not built | Zite has no sign in link API. It needs Zite app SSO (Enterprise plan), with the adapter acting as an identity provider | Design note only: [`connectors/README.md`](./connectors/README.md#zite-design-note-no-code) |
+| **Softr**, **Zite** | SSO, not built | No sign in link API. It needs the builder's app SSO (Enterprise plan), with the adapter acting as an identity provider | Design note only: [`connectors/README.md`](./connectors/README.md#zite-design-note-no-code) |
+| Airtable, Zapier Interfaces, Notion | Content only | They cannot take a Workspace identity; the code front end is [`records-front-end`](../records-front-end) | Built, against a stand in |
+
+The full table, with Apps Script, AppSheet and Power Apps, is in
+[`connectors/README.md`](./connectors/README.md#which-path-by-builder).
 
 **Direct path (code builders).** One page, start to finish:
-[`DIRECT-PATH.md`](./DIRECT-PATH.md). Three files from `embedded-team-app`
-added unchanged, a server gate, the frame header, a prompt to paste into the
-builder's AI, and a checklist for the client.
+[`DIRECT-PATH.md`](./DIRECT-PATH.md). Copy [`direct-path-kit/`](./direct-path-kit)
+(the reference's handshake, verifier and authorize call, byte for byte, plus
+one server gate), set the frame header, paste a prompt into the builder's AI,
+and give the client a checklist.
 
 **Adapter path (no-code builders).** The adapter is a small registered
 Workspace app, built once per builder and registered once per client app.
@@ -103,7 +113,23 @@ organization export returns and what offboarding deletes.
 | `POST` | `/api/v1/org/export` | service key **and** an `org-export` token | every access record of the token's organization, and no other |
 | `POST` | `/api/v1/org/offboard` | service key **and** `X-XR-Signature` | queued, deleted after the grace period, then acked |
 | `GET` | `/embed`, `/embed/*` | public | the framed page: CSP `frame-ancestors` the workspace, `frame-src` the builder, no `X-Frame-Options` |
+| `GET` | `/embed/window` | public | the "Open in a new window" hand off page: top level only (`frame-ancestors 'none'`), takes the link from the adapter frame that opened it, cuts `window.opener` |
 | `POST` | `/adapter/launch` | bearer token of scope `embed` + **callback** | the sign in; never for a demo or synthetic organization |
+
+The launch answers `200 { launchUrl, expiresIn }`, or one code per refusal,
+each with its own sentence on the page (a test fails if a code has none):
+
+| Code | When |
+| --- | --- |
+| `401 UNAUTHENTICATED`, `401 TOKEN_EXPIRED` | the token failed, or ran out (the page renews it) |
+| `403 TENANT_NOT_ELIGIBLE` | a demo or synthetic organization |
+| `403 NOT_AUTHORIZED` | the Workspace said no, just now (the ledger flags `access_revoked`) |
+| `503 AUTHORIZATION_UNAVAILABLE` | the Workspace could not be asked: never an allow |
+| `403 ACCESS_PENDING_IN_APP` | Base44: the member's access request is pending in the app |
+| `409 ROLE_CHANGE_PENDING` | the builder kept a role Workspace no longer gives (no link minted) |
+| `429 RATE_LIMITED` | the builder rate limited the sign in (`Retry-After`) |
+| `502 BUILDER_MISCONFIGURED` | the builder says the app is set up wrong (`privileged_user`, bad role, not deployed) |
+| `502 BUILDER_UNAVAILABLE` | anything else from the builder |
 
 The manifest declares exactly these (`search`, `searchLookup`, `merge`,
 `orgExport`, `orgOffboard`, `embed.path`; `pages: false`) and validates
@@ -116,8 +142,31 @@ Two things an adapter cannot do, said out loud where they apply:
   removes it there.
 - **Offboarding** deletes the adapter's records. It cannot delete the
   builder app's accounts or data, and the ack it sends the workspace says so
-  in its `note`. The export is `complete: true` for what the adapter holds;
-  the builder app's own records are exported from the builder.
+  in its `note`, with the number of builder accounts flagged for removal. The
+  export is `complete: true` for what the adapter holds, including a
+  `builder-accounts` bucket from the ledger; the builder app's own records
+  are exported from the builder.
+
+## Upkeep: the ledger, reconciliation and the health check
+
+Builders keep their own users, so every account the adapter creates outlives
+the Workspace access behind it. Three pieces keep that honest:
+
+- [`ledger.mjs`](./ledger.mjs): one entry per organization and email, with
+  what was provisioned and a flag when it must change: `access_revoked`,
+  `role_change_pending`, `org_offboarded`, `merged_away`, `not_a_member`,
+  `privileged_user`. **In memory here: persist it.** It must outlive an
+  offboarded organization's records, or nobody knows what to remove.
+- [`reconcile.mjs`](./reconcile.mjs): every `ADAPTER_RECONCILE_MINUTES`
+  (default 60), removes flagged accounts through the connector where the
+  builder has a removal API, and otherwise returns the list to remove or
+  change by hand. Its log events carry counts, never emails.
+- [`health-check.mjs`](./health-check.mjs) (`npm run adapter:health`): does
+  the builder app still allow the Workspace and the adapter to frame it, does
+  its signed out page avoid a redirect to an identity provider, and does a
+  sign in link mint for the test member (`ADAPTER_HEALTH_MEMBER_EMAIL`).
+  Exits 0 healthy, 1 unhealthy, 2 misconfigured. Run it after every
+  republish of the builder app; the report holds no link and no email.
 
 ## Certification: every harness check, and the test that holds it
 
@@ -210,8 +259,14 @@ What this means for the strategy:
    whenever the builder gives you code.
 3. **Frame permissions need both origins.** In Base44's embed settings ("Only
    these sites"), list the Workspace origin and the adapter origin.
-4. **The one time sign in link is a credential in a URL.** Base44 designs it
-   that way (60 seconds, single use). The adapter never logs it, sends no
+4. **When the frame is signed out, a top level window is not.** The adapter
+   page offers "Open in a new window": a fresh token, a fresh link, in a
+   window where the builder's cookie is first party. Tested in both engines
+   with cookies blocked, through the same sandbox the Workspace gives
+   non first party apps (`allow-popups`, no escape): the window signs in and
+   has no `window.opener`.
+5. **The one time sign in link is a credential in a URL.** Base44 designs it
+   that way (single use, `expires_in` from its answer). The adapter never logs it, sends no
    referrer, and asks for a new one on every open.
 
 The unit tests ([`adapter.test.mjs`](./adapter.test.mjs)) hold the rest: a
@@ -221,7 +276,9 @@ Workspace no longer authorizes is refused with a 403, and a Workspace that
 cannot be asked (timeout, network, 429, 5xx, an answer it cannot trust) is a
 503 the page explains as "try again", never "you have no access"; the builder
 role follows the callback, not the token's claim, and a demoted admin whose
-old role the builder kept is refused, not signed in; every Base44 failure, including a link on a
+old role the builder kept is refused, not signed in; Base44's two paths are
+pinned and provisioning runs before every mint; `privileged_user` is one
+mint and an operator error, never a retry; every Base44 failure, including a link on a
 foreign origin or a redirect, fails closed; a Base44 `429` becomes a `429`
 the page explains; a link works once; audit events carry no token, link, key
 or email; the adapter refuses to start with a connector for another origin.
@@ -234,15 +291,19 @@ variable with placeholders.
 - **Real builders.** Base44's API host, role names and fields are taken from
   its docs (read 2026-12-19), not from a live call. Every assumption is listed
   at the top of [`connectors/base44.mjs`](./connectors/base44.mjs).
-- **Demotion and removal inside the builder.** The adapter decides at every
-  launch. Whether Base44's provisioning changes an existing user's role is
-  not documented: if its answer names the role held and that is not the role
-  sent, the launch is refused; if it names none, a demoted admin may still be
-  an admin inside the app. And a session already open in the builder app is
-  the builder's to end: losing Workspace access does not sign anyone out of
-  it. Until a live test settles both, remove or demote people in the builder
-  app as well when their Workspace access changes.
-- **Real Safari, and phones.** Only Chromium and Playwright WebKit ran here.
+- **Removal inside the builder.** Base44 documents no way to remove a user
+  or change a role, so the ledger lists them and a person does it. A session
+  already open in the builder app is the builder's to end: losing Workspace
+  access does not sign anyone out of it.
+- **Anyone signing in at all.** The authorize callback refuses apps at
+  `EXPERIMENTAL` trust, so no member gets through the adapter until the
+  registration is promoted. The certification checks do not need it.
+- **Real Safari, phones and the XRAY apps.** Only Chromium and Playwright
+  WebKit ran here. [`DEVICE-TEST-PLAN.md`](./DEVICE-TEST-PLAN.md) is the
+  manual run for Safari, iPhone, Android, and the Expo and Electron apps.
+- **Leaving members.** Workspace sends no event when one member leaves an
+  organization, only when the app is uninstalled. A leaver is flagged at
+  their next launch attempt, or by a membership check if you wire one in.
 - **Real certification.** The mirror follows the harness's code; the real
   harness has not run against a deployed adapter.
 - **Real identity.** New apps get a synthetic identity until they reach
@@ -258,8 +319,10 @@ Record answers here as they arrive.
 | Can an app reach Partner trust quickly enough for a pilot? | Workspace team | |
 | Is the access record the right answer for certifying an adapter, or should the platform certify an embed only app without records? | Workspace team | |
 | Should an adapter's export say `complete: false` because the builder app's own records live elsewhere? | Workspace team | |
-| Base44: live API host, role names, plan for workspace API keys, how the rate limit is answered, cookie type | Live test with an XRAY Base44 account | |
-| Base44: does provisioning an existing user change their role, does its answer name the role held, and how long does an app session live? | Live test with an XRAY Base44 account | |
+| Base44: live API host, role names, which of the two documented rate limits applies, cookie type, session length | Live test with an XRAY Base44 account | |
+| Base44: is `/embed-tokens` really gone (the rename is from a changelog summary)? | Live test | |
+| Base44: will it add a remove user or change role endpoint? | Base44 | |
+| Should the adapter refuse every `companyId` but its client's, as well as relying on the install? | Workspace team (ADR 0001) | |
 | Zite: app SSO protocols, custom provider support, terms for agency hosting | Zite sales | |
 | Lovable: can a published app set `frame-ancestors`, and does it keep the handshake files intact on edits? | Live test (XRAY has a Lovable account) | |
 | Replit: default framing behaviour of deployments | Live test | |
@@ -268,11 +331,11 @@ Record answers here as they arrive.
 
 1. In Lovable, build a one screen app with a list the member can add to.
 2. Paste the prompt from [`DIRECT-PATH.md`](./DIRECT-PATH.md#5-a-prompt-for-the-builders-ai)
-   and upload the three files.
+   and upload the kit's four files.
 3. Register it in the Workspace Developer Portal (staging) and generate keys.
 4. Open it from Workspace in Safari and Chrome, on desktop and phone.
 5. Have someone non technical change a label in Lovable, republish, and
-   confirm sign in still works and the three files are unchanged.
+   confirm sign in still works and the kit is unchanged.
 6. Record the hours it took. That number prices the setup fee.
 
 ## Files
@@ -283,12 +346,16 @@ Record answers here as they arrive.
 | [`store.mjs`](./store.mjs) | App access records, owner scoped. Persist this in a real deployment |
 | [`config.mjs`](./config.mjs), [`.env.example`](./.env.example) | `ADAPTER_*` settings, validated with Zod, fail closed |
 | [`server.mjs`](./server.mjs) | The entry point (`npm run start:adapter`) |
-| [`public/adapter-client.mjs`](./public/adapter-client.mjs) | The page: handshake, one launch, the nested frame |
+| [`public/adapter-client.mjs`](./public/adapter-client.mjs) | The page: handshake, one launch, the nested frame, "Open in a new window" |
+| [`public/window-client.mjs`](./public/window-client.mjs) | The new window's hand off: takes the link from its opener only, cuts `window.opener`, navigates itself |
+| [`ledger.mjs`](./ledger.mjs), [`reconcile.mjs`](./reconcile.mjs) | Who has a builder account, who must lose or change it, and the job that acts on it |
+| [`health-check.mjs`](./health-check.mjs) | `npm run adapter:health`: frame policy, sign in redirect, a test mint |
 | [`connectors/connector.mjs`](./connectors/connector.mjs), [`connectors/README.md`](./connectors/README.md) | The connector contract, how to add a builder, the Zite design note |
 | [`connectors/base44.mjs`](./connectors/base44.mjs) | Base44's documented embed sign in, failing closed |
 | [`stand-ins/fake-base44.mjs`](./stand-ins/fake-base44.mjs) | Test only. A fake Base44 with switchable cookie and frame rules, and the cookie probe |
-| [`DIRECT-PATH.md`](./DIRECT-PATH.md) | The direct path for Lovable and Replit |
-| [`adapter.test.mjs`](./adapter.test.mjs), [`certification.test.mjs`](./certification.test.mjs), [`config.test.mjs`](./config.test.mjs) | Unit, certification mirror, config |
+| [`DIRECT-PATH.md`](./DIRECT-PATH.md), [`direct-path-kit/`](./direct-path-kit) | The direct path for code builders, and the files it copies |
+| [`DEVICE-TEST-PLAN.md`](./DEVICE-TEST-PLAN.md) | The manual run on real browsers, phones and the XRAY apps |
+| [`adapter.test.mjs`](./adapter.test.mjs), [`certification.test.mjs`](./certification.test.mjs), [`config.test.mjs`](./config.test.mjs), [`upkeep.test.mjs`](./upkeep.test.mjs), [`direct-path.test.mjs`](./direct-path.test.mjs) | Unit, certification mirror, config, ledger and health check, the direct path kit |
 | [`browser.test.mjs`](./browser.test.mjs), [`browser.webkit.test.mjs`](./browser.webkit.test.mjs) | Three real sites in Chromium, and in Playwright WebKit |
 
 The handshake, token verifier, authorize callback and privacy helpers are

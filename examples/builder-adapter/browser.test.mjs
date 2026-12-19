@@ -149,7 +149,7 @@ before(async () => {
   });
   await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
 
-  fake = createFakeBase44({ apiKey: B44_KEY, appId: "app123", publicOrigin: origin("builder.test") });
+  fake = createFakeBase44({ apiKey: B44_KEY, workspaceId: "ws_tests_only", appId: "app123", publicOrigin: origin("builder.test") });
 
   // The adapter's server side calls, routed in process so no test reaches the network.
   const serverFetch = async (url, init) => {
@@ -180,6 +180,8 @@ before(async () => {
       apiBase: origin("builder.test"),
       appId: "app123",
       apiKey: B44_KEY,
+      credential: "personal_access_token",
+      workspaceId: "ws_tests_only",
       appOrigin: origin("builder.test"),
       fetchImpl: serverFetch,
     }),
@@ -263,12 +265,42 @@ async function probeThirdPartyCookies(context) {
 }
 
 /**
+ * Click the adapter's "Open in a new window" and report what the builder app
+ * shows in that top level window, and whether it can reach back through
+ * window.opener (it must not).
+ */
+async function openInNewWindow(context, page) {
+  const adapterFrame = page.frames().find((f) => f.url().startsWith(`${origin("adapter.test")}/embed`));
+  if (!adapterFrame) return null;
+  const [opened] = await Promise.all([
+    context.waitForEvent("page", { timeout: 8_000 }),
+    adapterFrame.locator("#open-window").click(),
+  ]);
+  try {
+    await opened.waitForURL(`${origin("builder.test")}/app`, { timeout: 8_000 });
+  } catch (error) {
+    const status = await adapterFrame.locator("#status").textContent().catch(() => "?");
+    throw new Error(`the new window stayed at ${opened.url()}; adapter status: ${status}`, { cause: error });
+  }
+  const deadline = Date.now() + 8_000;
+  let later = null;
+  while (Date.now() < deadline) {
+    later = await opened.locator("#later").textContent().catch(() => null);
+    if (later && later !== "checking…") break;
+    await opened.waitForTimeout(100);
+  }
+  const firstLoad = await opened.locator("#first").textContent();
+  const openerCut = await opened.evaluate(() => window.opener === null);
+  return { firstLoad, laterRequest: later, openerCut };
+}
+
+/**
  * Open the workspace page and report what the builder app shows: whether the
  * first page load was signed in, and whether a LATER request (what a click
  * would make) still carried the session. `expectProbe` is the cookie probe's
  * required answer in this context; anything else stops the test.
  */
-async function openApp({ cookies, expectProbe, host = "workspace.test" }) {
+async function openApp({ cookies, expectProbe, host = "workspace.test", popup = false }) {
   const { context, done } = await openContext(cookies);
   try {
     const probe = await probeThirdPartyCookies(context);
@@ -288,7 +320,9 @@ async function openApp({ cookies, expectProbe, host = "workspace.test" }) {
       ?.locator("#status")
       .textContent()
       .catch(() => null);
-    return { probe, firstLoad, laterRequest: later, adapterStatus };
+    let inWindow = null;
+    if (popup) inWindow = await openInNewWindow(context, page);
+    return { probe, firstLoad, laterRequest: later, adapterStatus, inWindow };
   } finally {
     await context.close();
     done();
@@ -319,6 +353,19 @@ describe(`a hosted builder app inside the workspace, through the adapter (${BROW
     // Without the probe, this is the case that would pass for the wrong reason.
     const seen = await openApp({ cookies: "blocked", expectProbe: "dropped" });
     assert.deepEqual([seen.firstLoad, seen.laterRequest], ["Signed in", `session:${MEMBER}`]);
+  });
+
+  test("with third party cookies blocked, 'Open in a new window' signs the member in where the frame could not", async () => {
+    // The fallback for every builder whose session is an ordinary cookie. The
+    // workspace page frames the adapter with the sandbox the Workspace gives
+    // non first party apps: popups allowed, but not escaping the sandbox.
+    fake.settings.cookieMode = "plain";
+    fake.settings.frameAncestors = bothFramers();
+    const mintsBefore = fake.calls.embedUrls;
+    const seen = await openApp({ cookies: "blocked", expectProbe: "dropped", popup: true });
+    assert.deepEqual([seen.firstLoad, seen.laterRequest], ["Signed out", "session:none"], "the frame is signed out");
+    assert.deepEqual(seen.inWindow, { firstLoad: "Signed in", laterRequest: `session:${MEMBER}`, openerCut: true });
+    assert.equal(fake.calls.embedUrls - mintsBefore, 2, "the window got its own fresh, single use link");
   });
 
   test("the builder app must allow the workspace AND the adapter to frame it; the adapter alone is not enough", async () => {
@@ -371,5 +418,12 @@ describe("the same scenarios in Playwright WebKit (not Safari)", { skip: BROWSER
     for (const seen of Object.values(outcomes)) assert.ok(seen.laterRequest?.startsWith("session:"), "the builder app rendered");
     // An ordinary cookie behaves exactly as the probe (also an ordinary cookie) predicts.
     assert.equal(plain.laterRequest, plain.probe === "kept" ? `session:${MEMBER}` : "session:none");
+  });
+
+  test("'Open in a new window' signs the member in with an ordinary cookie, whatever the frame did", async () => {
+    fake.settings.cookieMode = "plain";
+    fake.settings.frameAncestors = bothFramers();
+    const seen = await openApp({ cookies: "default", popup: true });
+    assert.deepEqual(seen.inWindow, { firstLoad: "Signed in", laterRequest: `session:${MEMBER}`, openerCut: true });
   });
 });

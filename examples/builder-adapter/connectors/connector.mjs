@@ -7,11 +7,31 @@
  *   {
  *     name:      string                 // "base44"; lowercase, shown in audit events
  *     appOrigin: string                 // the builder app's origin; the adapter frames nothing else
- *     launch(access) -> Promise<
- *         { ok: true,  launchUrl: string }                       // on appOrigin, single use
- *       | { ok: false, reason: string, kind?: "rate_limited" }   // every failure; fail closed
- *     >
+ *     launch(access) -> Promise<LaunchAnswer>
+ *     deprovision?(entry) -> Promise<{ ok: boolean, reason?: string }>
+ *                                       // OPTIONAL: only for a builder that documents
+ *                                       // removing a user. Base44 does not (yet).
  *   }
+ *
+ *   LaunchAnswer =
+ *       { ok: true,  launchUrl, expiresInSeconds?, provision? }
+ *     | { ok: false, reason, kind?, provision? }
+ *
+ *   launchUrl         on appOrigin, single use
+ *   expiresInSeconds  how long the link lives, as the builder said (1..600)
+ *   provision         { status: "created"|"exists", heldRole, wantedRole }:
+ *                     what the builder now holds for this member, for the
+ *                     provisioning ledger. Include it whenever you know it,
+ *                     on success and on failure.
+ *   kind              why it failed, when the member should read something
+ *                     other than "could not sign you in":
+ *                       rate_limited    429, "try again in a minute"
+ *                       pending_access  the builder has the member's access
+ *                                       request waiting for approval
+ *                       role_change     the builder holds a role the member
+ *                                       no longer has; fix it in the builder
+ *                       operator        the app or the adapter's credentials
+ *                                       are set up wrong; never retried
  *
  * `access` is the RECONCILED Workspace authorization from authorize.mjs
  * (`{ email, companyId, orgRole, isAdmin, … , expiresAtMs }`), never anything
@@ -20,16 +40,55 @@
  *
  * A connector must NEVER:
  *   - log, store or return anything but the launch URL it was given (the link
- *     is a credential in a URL);
+ *     is a credential in a URL), its lifetime and the provision report;
  *   - take an email, a role or an org from the request; it gets `access`;
  *   - follow, or hand back, a link on any origin but `appOrigin`;
  *   - succeed on a failure: timeouts, non-2xx, bodies of the wrong shape and
  *     redirects are all `{ ok: false }`.
  *
  * `reason` is for the audit log and must not contain the URL, the key or the
- * email. `kind: "rate_limited"` tells the adapter to answer 429 and the page to
- * say "too many sign ins, try again in a minute" instead of a generic failure.
+ * email.
+ *
+ * @typedef {{status: "created"|"exists", heldRole: string, wantedRole: string}} Provision
+ * @typedef {{ok: true, launchUrl: string, expiresInSeconds?: number, provision?: Provision}
+ *   | {ok: false, reason: string, kind?: "rate_limited"|"pending_access"|"role_change"|"operator", provision?: Provision}} LaunchAnswer
  */
+/**
+ * Identity providers whose sign in pages refuse to be framed (they send
+ * X-Frame-Options: DENY or an equivalent CSP; secondary sources, 2026). A
+ * builder app that redirects to one of these to sign in can only be signed in
+ * BEFORE the frame loads, or in a top level window: never inside the frame.
+ * Tenant-configurable providers (Okta, Auth0 and the like) are not listed:
+ * whether they frame depends on each tenant's settings.
+ */
+export const IDENTITY_PROVIDER_HOSTS = Object.freeze([
+  "accounts.google.com",
+  "login.microsoftonline.com",
+  "login.microsoft.com",
+  "login.live.com",
+  "login.windows.net",
+  "appleid.apple.com",
+  "github.com",
+]);
+
+/** True for a listed identity provider host or a subdomain of one. */
+export function isIdentityProviderHost(hostname) {
+  const host = String(hostname).toLowerCase().replace(/\.$/, "");
+  return IDENTITY_PROVIDER_HOSTS.some((idp) => host === idp || host.endsWith(`.${idp}`));
+}
+
+export const FAILURE_KINDS = Object.freeze(["rate_limited", "pending_access", "role_change", "operator"]);
+const ROLE_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
+
+/** A connector's provision report, or undefined if it is missing or off shape. */
+function checkProvision(provision) {
+  if (!provision || typeof provision !== "object") return undefined;
+  const { status, heldRole, wantedRole } = provision;
+  if (status !== "created" && status !== "exists") return undefined;
+  if (typeof heldRole !== "string" || !ROLE_PATTERN.test(heldRole)) return undefined;
+  if (typeof wantedRole !== "string" || !ROLE_PATTERN.test(wantedRole)) return undefined;
+  return Object.freeze({ status, heldRole, wantedRole });
+}
 import { createBase44Connector } from "./base44.mjs";
 
 /** The names a connector's `reason` may be built from: short, lowercase, no data. */
@@ -45,6 +104,9 @@ export function assertConnector(connector, builderOrigin) {
     throw new Error("connector: name must be 2-32 lowercase letters or digits");
   }
   if (typeof connector.launch !== "function") throw new Error("connector: launch must be a function");
+  if (connector.deprovision !== undefined && typeof connector.deprovision !== "function") {
+    throw new Error("connector: deprovision, when given, must be a function");
+  }
   let appOrigin;
   try {
     appOrigin = new URL(connector.appOrigin).origin;
@@ -67,7 +129,13 @@ export function checkLaunchAnswer(answer, builderOrigin) {
     const reason = typeof answer.reason === "string" && REASON_PATTERN.test(answer.reason)
       ? answer.reason
       : "connector_refused";
-    return answer.kind === "rate_limited" ? { ok: false, reason, kind: "rate_limited" } : { ok: false, reason };
+    const provision = checkProvision(answer.provision);
+    return {
+      ok: false,
+      reason,
+      ...(FAILURE_KINDS.includes(answer.kind) ? { kind: answer.kind } : {}),
+      ...(provision ? { provision } : {}),
+    };
   }
   if (typeof answer.launchUrl !== "string" || answer.launchUrl.length > 2048) {
     return { ok: false, reason: "connector_bad_answer" };
@@ -81,7 +149,17 @@ export function checkLaunchAnswer(answer, builderOrigin) {
   // Belt and braces with the connector's own check: the adapter never frames
   // a link on any origin but the one its CSP allows.
   if (url.origin !== new URL(builderOrigin).origin) return { ok: false, reason: "connector_foreign_origin" };
-  return { ok: true, launchUrl: url.href };
+  const expires = answer.expiresInSeconds;
+  if (expires !== undefined && !(Number.isInteger(expires) && expires >= 1 && expires <= 600)) {
+    return { ok: false, reason: "connector_bad_answer" };
+  }
+  const provision = checkProvision(answer.provision);
+  return {
+    ok: true,
+    launchUrl: url.href,
+    ...(expires !== undefined ? { expiresInSeconds: expires } : {}),
+    ...(provision ? { provision } : {}),
+  };
 }
 
 /** Build the configured builder's connector from a parsed config (config.mjs). */
@@ -92,6 +170,7 @@ export function connectorFromConfig(config, { fetchImpl } = {}) {
       apiBase: builder.apiBase,
       appId: builder.appId,
       apiKey: builder.apiKey,
+      credential: builder.credential,
       workspaceId: builder.workspaceId,
       appOrigin: config.builderOrigin,
       target: builder.target,

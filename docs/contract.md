@@ -33,14 +33,21 @@ workspace around it.
 An app made in an AI builder is a full-page embed, by one of two paths. The
 deciding question is whether the builder gives you code.
 
-| Builder gives you code (Lovable, Replit) | Builder does not (Base44, Zite) |
-| ---------------------------------------- | -------------------------------- |
-| **Direct path.** The app speaks the embed handshake itself, with three files from `embedded-team-app` added unchanged, and registers like any other app. Guide: [`DIRECT-PATH.md`](../examples/builder-adapter/DIRECT-PATH.md). | **Builder Adapter.** A small registered app verifies the member, then signs them into the builder's hosted app through a connector and frames it. Reference: [`examples/builder-adapter`](../examples/builder-adapter). |
-| The token stays in memory and travels as a header, so blocked third party cookies cannot sign anyone out. | The builder app keeps its own session cookie inside a third party frame. Unless that cookie is `Partitioned`, a member with third party cookies blocked (Safari's default) looks signed out. Test each builder in Safari first. |
+| Builder gives you code (Lovable, Replit) | Builder does not (Base44) |
+| ---------------------------------------- | ------------------------ |
+| **Direct path.** The app speaks the embed handshake itself, with the [direct path kit](../examples/builder-adapter/direct-path-kit) (the reference's own files, unchanged, plus one server gate), and registers like any other app. Guide: [`DIRECT-PATH.md`](../examples/builder-adapter/DIRECT-PATH.md). | **Builder Adapter.** A small registered app verifies the member, then signs them into the builder's hosted app through a connector and frames it. Reference: [`examples/builder-adapter`](../examples/builder-adapter). |
+| The token stays in memory and travels as a header, so blocked third party cookies cannot sign anyone out. | The builder app keeps its own session cookie inside a third party frame. Unless that cookie is `Partitioned`, a member with third party cookies blocked (Safari's default) looks signed out, and the adapter offers "Open in a new window". Test each builder in Safari first. |
 
 Either way the app is held to everything on this page, certification
 included. The adapter certifies with one record per member: who has access to
-the builder app, and when they last opened it.
+the builder app, and when they last opened it. Builders whose pages cannot
+take a Workspace identity at all (Airtable and Zapier Interfaces, Notion) are
+content only; [`examples/records-front-end`](../examples/records-front-end)
+is the code front end that brings the same data in with real identity. The
+routing for every builder is in the
+[connectors README](../examples/builder-adapter/connectors/README.md#which-path-by-builder),
+and where the adapter itself runs is
+[ADR 0001](./decisions/0001-builder-adapter-deployment.md) (awaiting decision).
 
 ## Lifecycle and trust
 

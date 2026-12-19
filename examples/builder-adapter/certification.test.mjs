@@ -311,6 +311,8 @@ describe("offboarding, end to end: a signed notice deletes exactly one organizat
     const b = probeIdentity();
     for (const who of [a, b]) {
       await local.asProxy("/api/v1/resources", token({ sub: who.email, companyId: who.companyId, scope: ["read"] }));
+      // A launch, so each organization also has a builder account in the provisioning ledger.
+      assert.equal((await local.launch(token({ sub: who.email, companyId: who.companyId }))).status, 200);
     }
     const signed = signNotice({
       type: "app.uninstalled",
@@ -334,6 +336,13 @@ describe("offboarding, end to end: a signed notice deletes exactly one organizat
     assert.equal(acks[0].url, `${WORKSPACE}/api/v1/registry/${SLUG}/offboardings/off_0000000001/ack`);
     assert.equal(acks[0].body.outcome, "deleted");
     assert.match(acks[0].body.note, /not deleted by the adapter/);
+    assert.match(acks[0].body.note, /1 builder account\(s\) are flagged for removal/);
+    // A's builder account is flagged for removal in the builder, not forgotten; B's is untouched.
+    assert.deepEqual(local.handler.ledger.listTenant(a.companyId).map((e) => e.flags.map((f) => f.reason)), [["org_offboarded"]]);
+    assert.deepEqual(local.handler.ledger.listTenant(b.companyId).map((e) => e.flags.length), [0]);
+    const report = await local.handler.reconcile();
+    assert.deepEqual(report.removeByHand.map((r) => [r.companyId, r.email, r.reasons]), [[a.companyId, a.email, ["org_offboarded"]]]);
+    assert.ok(!JSON.stringify(local.events).includes(a.email), "events carry counts, never the email");
   });
 });
 
@@ -363,6 +372,9 @@ describe("subject merge folds access records inside one organization", () => {
     assert.equal(survivors[0].email, "pat@example.com");
     assert.equal(survivors[0].launches, 2);
     assert.equal(local.handler.store.listTenant(other).length, 1, "the other organization's record never moved");
+    // The builder still has an account under the absorbed email: flagged, so it is removed there.
+    assert.deepEqual(local.handler.ledger.get(org, "old@example.com").flags.map((f) => f.reason), ["merged_away"]);
+    assert.deepEqual(local.handler.ledger.get(other, "old@example.com").flags, []);
     // A body naming someone other than the token's subject is refused.
     const mismatch = await local.asProxy("/api/v1/subject/merge", token({ sub: "pat@example.com", companyId: org, scope: ["merge"] }), {
       method: "POST",

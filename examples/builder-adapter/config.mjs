@@ -11,6 +11,8 @@
 import { z } from "zod";
 
 import { SERVICE_SLUG_PATTERN, isLoopbackHost } from "../embedded-team-app/config.mjs";
+import { CREDENTIAL_TYPES } from "./connectors/base44.mjs";
+import { isIdentityProviderHost } from "./connectors/connector.mjs";
 
 /** The builders this adapter has a connector for. Zite is a design note, not a connector (connectors/README.md). */
 export const SUPPORTED_BUILDERS = Object.freeze(["base44"]);
@@ -64,12 +66,33 @@ const rawEnvSchema = z.object({
   ADAPTER_BASE44_API_BASE: z.string().trim().min(8).max(200).optional(),
   ADAPTER_BASE44_APP_ID: z.string().trim().regex(/^[A-Za-z0-9_-]{1,64}$/, "must be letters, digits, - or _").optional(),
   ADAPTER_BASE44_API_KEY: secretString.optional(),
+  /**
+   * Which kind of credential ADAPTER_BASE44_API_KEY is. A personal access
+   * token works on Base44's Builder plan and up; a workspace API key needs
+   * Enterprise (Base44 changelog, 2026). Sent differently, so it is never guessed.
+   */
+  ADAPTER_BASE44_CREDENTIAL: z.enum(CREDENTIAL_TYPES).optional(),
   ADAPTER_BASE44_WORKSPACE_ID: z.string().trim().regex(/^[A-Za-z0-9_-]{1,64}$/, "must be letters, digits, - or _").optional(),
   ADAPTER_BASE44_TARGET: z.enum(["live_site", "latest_preview", "live_preview"]).default("live_site"),
   /** The Base44 role a Workspace OWNER or ADMIN gets. Confirm the names in your Base44 app. */
   ADAPTER_BASE44_ADMIN_ROLE: roleName.default("admin"),
   /** The Base44 role everyone else gets. */
   ADAPTER_BASE44_MEMBER_ROLE: roleName.default("user"),
+
+  // ── upkeep: reconcile.mjs and health-check.mjs ─────────────────────────────
+  /** How often the provisioning ledger is reconciled, in minutes. */
+  ADAPTER_RECONCILE_MINUTES: z.coerce.number().int().min(5).max(1440).default(60),
+  /**
+   * An ORDINARY member of the builder app (not its owner or an editor) the
+   * health check signs in to prove a mint still works. Optional; without it
+   * the health check skips the mint and says so.
+   */
+  /**
+   * This adapter's own public origin (where /embed is served). Optional; the
+   * health check uses it to confirm the builder app lets the adapter frame it.
+   */
+  ADAPTER_PUBLIC_ORIGIN: z.string().trim().min(8).max(200).optional(),
+  ADAPTER_HEALTH_MEMBER_EMAIL: z.string().trim().toLowerCase().email().max(254).optional(),
 });
 
 /**
@@ -114,10 +137,24 @@ export function parseAdapterConfig(env) {
   if (workspaceOrigin && builderOrigin && workspaceOrigin === builderOrigin) {
     issues.push("ADAPTER_BUILDER_APP_ORIGIN: must differ from ADAPTER_WORKSPACE_ORIGIN");
   }
+  const publicOrigin = raw.ADAPTER_PUBLIC_ORIGIN
+    ? parseOrigin("ADAPTER_PUBLIC_ORIGIN", raw.ADAPTER_PUBLIC_ORIGIN, loopback, issues)
+    : null;
+  // An identity provider's sign in page refuses to be framed (X-Frame-Options:
+  // DENY), so a builder origin that IS one can never work inside Workspace.
+  if (builderOrigin && isIdentityProviderHost(new URL(builderOrigin).hostname)) {
+    issues.push("ADAPTER_BUILDER_APP_ORIGIN: is an identity provider's sign in page, which cannot be framed (connectors/README.md)");
+  }
 
   let builder = null;
   if (raw.ADAPTER_BUILDER === "base44") {
-    for (const name of ["ADAPTER_BASE44_API_BASE", "ADAPTER_BASE44_APP_ID", "ADAPTER_BASE44_API_KEY"]) {
+    for (const name of [
+      "ADAPTER_BASE44_API_BASE",
+      "ADAPTER_BASE44_APP_ID",
+      "ADAPTER_BASE44_API_KEY",
+      "ADAPTER_BASE44_CREDENTIAL",
+      "ADAPTER_BASE44_WORKSPACE_ID",
+    ]) {
       if (!raw[name]) issues.push(`${name}: is required when ADAPTER_BUILDER=base44`);
     }
     const apiBase = raw.ADAPTER_BASE44_API_BASE
@@ -133,6 +170,7 @@ export function parseAdapterConfig(env) {
       apiBase,
       appId: raw.ADAPTER_BASE44_APP_ID,
       apiKey: raw.ADAPTER_BASE44_API_KEY,
+      credential: raw.ADAPTER_BASE44_CREDENTIAL,
       workspaceId: raw.ADAPTER_BASE44_WORKSPACE_ID,
       target: raw.ADAPTER_BASE44_TARGET,
       roles: Object.freeze({ admin: raw.ADAPTER_BASE44_ADMIN_ROLE, member: raw.ADAPTER_BASE44_MEMBER_ROLE }),
@@ -174,6 +212,9 @@ export function parseAdapterConfig(env) {
       allowInsecureLoopback: loopback,
       builderOrigin,
       builder,
+      reconcileMs: raw.ADAPTER_RECONCILE_MINUTES * 60_000,
+      healthMemberEmail: raw.ADAPTER_HEALTH_MEMBER_EMAIL ?? null,
+      publicOrigin,
     }),
   };
 }

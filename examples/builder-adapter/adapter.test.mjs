@@ -15,7 +15,7 @@ import { after, describe, test } from "node:test";
 
 import { buildManifest, createAdapterHandler, embedCsp } from "./adapter.mjs";
 import { assertConnector, checkLaunchAnswer } from "./connectors/connector.mjs";
-import { createBase44Connector } from "./connectors/base44.mjs";
+import { PATHS, createBase44Connector } from "./connectors/base44.mjs";
 import { createFakeBase44 } from "./stand-ins/fake-base44.mjs";
 import {
   API_KEY,
@@ -27,7 +27,10 @@ import {
   NOW_MS,
   NOW_SECONDS,
   WORKSPACE,
+  base44Options,
   closeAll,
+  fakeBase44,
+  fetchInto,
   config,
   startAdapter,
   stubAuthorize,
@@ -36,8 +39,16 @@ import {
 
 after(closeAll);
 
+/** Base44's documented success answers, for hand-written fetch stubs. */
+function documented(url) {
+  const body = String(url).endsWith("/users/provisions")
+    ? { status: "created", email: MEMBER, role: "user" }
+    : { token: "t", expires_in: 60, embed_url: `${BUILDER}/embed-login?token=t` };
+  return new Response(JSON.stringify(body), { status: 200 });
+}
+
 const base44With = (fetchImpl, extra = {}) =>
-  createBase44Connector({ apiBase: BUILDER, appId: "app123", apiKey: B44_KEY, appOrigin: BUILDER, fetchImpl, ...extra });
+  createBase44Connector({ ...base44Options(), fetchImpl, ...extra });
 
 describe("the adapter as a Workspace app", () => {
   test("public endpoints answer in the contract's envelope and never redirect, with or without a trailing slash", async () => {
@@ -143,27 +154,6 @@ describe("launching the builder app", () => {
     assert.equal(JSON.parse(member.fetchImpl.requests[0].body).role, "staff");
   });
 
-  test("a demoted admin is never signed in as an admin: if the builder keeps the old role, the launch is refused", async () => {
-    const fresh = () => createFakeBase44({ apiKey: B44_KEY, appId: "app123", publicOrigin: BUILDER, now: () => NOW_MS });
-
-    // A builder that updates the role on every provision: the demotion lands.
-    const updating = fresh();
-    assert.equal((await (await startAdapter({ fake: updating, authorize: stubAuthorize({ orgRole: "ADMIN" }) })).launch(token())).status, 200);
-    assert.equal((await (await startAdapter({ fake: updating, authorize: stubAuthorize({ orgRole: "MEMBER" }) })).launch(token())).status, 200);
-
-    // A builder that keeps an existing user's role and says so: refused, and no launch URL is minted.
-    const keeping = fresh();
-    keeping.settings.provisionRole = "keep";
-    assert.equal((await (await startAdapter({ fake: keeping, authorize: stubAuthorize({ orgRole: "ADMIN" }) })).launch(token())).status, 200);
-    const minted = keeping.calls.embedUrls;
-    const demoted = await startAdapter({ fake: keeping, authorize: stubAuthorize({ orgRole: "MEMBER" }) });
-    const res = await demoted.launch(token());
-    assert.equal(res.status, 502);
-    assert.equal(res.body.error.code, "BUILDER_UNAVAILABLE");
-    assert.equal(keeping.calls.embedUrls, minted);
-    assert.deepEqual(demoted.events.at(-1), { type: "launch_refused", stage: "connector", reason: "provision_role_not_applied" });
-  });
-
   test("the role comes from the callback, never from the token's advisory orole claim", async () => {
     const { launch, fetchImpl } = await startAdapter({ authorize: stubAuthorize({ orgRole: "MEMBER" }) });
     assert.equal((await launch(token({ orole: "OWNER" }))).status, 200);
@@ -222,10 +212,10 @@ describe("launching the builder app", () => {
       assert.equal(res.body.error.code, "AUTHORIZATION_UNAVAILABLE", reason);
       assert.equal(base44.calls.provisions, 0, reason);
     }
+    // The page reads the code, not the status: "ask an admin" is for NOT_AUTHORIZED only.
     const client = readFileSync(new URL("./public/adapter-client.mjs", import.meta.url), "utf8");
-    // The page keeps "ask an admin" for a 403 only.
-    assert.match(client, /response\.status === 403\s*\?\s*"You don’t have access/);
-    assert.match(client, /response\.status === 503/);
+    assert.match(client, /NOT_AUTHORIZED: "You don’t have access to this app\. Ask an organization admin\."/);
+    assert.match(client, /AUTHORIZATION_UNAVAILABLE: "We couldn’t confirm your access just now/);
   });
 
   test("a token that expires while the builder is being asked is refused, and no link reaches the page", async () => {
@@ -264,12 +254,10 @@ describe("launching the builder app", () => {
     }
   });
 
-  test("Base44 saying 429 (60 sign ins a minute) becomes a 429 the page can explain, with Retry-After", async () => {
+  test("Base44 saying 429 becomes a 429 the page can explain, with Retry-After", async () => {
     for (const at of ["provisions", "embed-url"]) {
       const fetchImpl = async (url) =>
-        String(url).endsWith(at)
-          ? new Response("slow down", { status: 429 })
-          : new Response(JSON.stringify({ embed_url: `${BUILDER}/x` }), { status: 200 });
+        String(url).endsWith(at) ? new Response("slow down", { status: 429 }) : documented(url);
       const { launch } = await startAdapter({ connector: base44With(fetchImpl) });
       const res = await launch(token());
       assert.equal(res.status, 429, at);
@@ -277,8 +265,7 @@ describe("launching the builder app", () => {
       assert.equal(res.headers.get("retry-after"), "60");
     }
     const client = readFileSync(new URL("./public/adapter-client.mjs", import.meta.url), "utf8");
-    assert.match(client, /response\.status === 429/);
-    assert.match(client, /Try again in a minute/);
+    assert.match(client, /RATE_LIMITED: "Too many sign ins to this app just now\. Try again in a minute\."/);
   });
 
   test("a connector that misbehaves is still held to the contract: a foreign link or a junk answer is a 502", async () => {
@@ -298,7 +285,7 @@ describe("launching the builder app", () => {
   });
 
   test("a launch URL works once", async () => {
-    const base44 = createFakeBase44({ apiKey: B44_KEY, appId: "app123", publicOrigin: BUILDER, now: () => NOW_MS });
+    const base44 = fakeBase44();
     const { launch } = await startAdapter({ fake: base44 });
     const { launchUrl } = (await launch(token())).body.data;
     const visit = (u) =>
@@ -323,9 +310,157 @@ describe("launching the builder app", () => {
   });
 });
 
+test("every refusal the launch can give has its own message on the page", () => {
+  const adapter = readFileSync(new URL("./adapter.mjs", import.meta.url), "utf8");
+  const body = adapter.slice(adapter.indexOf("async function launch("), adapter.indexOf("async function subjectMerge("));
+  const codes = new Set([...body.matchAll(/fail\(res, \d{3}, "([A-Z_]+)"/g)].map((m) => m[1]));
+  assert.ok(codes.size >= 9, [...codes].join());
+  const client = readFileSync(new URL("./public/adapter-client.mjs", import.meta.url), "utf8");
+  const handled = new Set([...client.matchAll(/^  ([A-Z_]+): /gm)].map((m) => m[1]));
+  for (const code of codes) if (code !== "BUILDER_UNAVAILABLE") assert.ok(handled.has(code), `the page has no message for ${code}`);
+});
+
+describe("Base44 as documented, and the provisioning ledger", () => {
+  const admin = () => stubAuthorize({ orgRole: "ADMIN" });
+  const member = () => stubAuthorize({ orgRole: "MEMBER" });
+
+  test("the two pinned paths, provision before EVERY mint, and never the retired /embed-tokens", async () => {
+    const { launch, fetchImpl } = await startAdapter();
+    assert.equal((await launch(token())).status, 200);
+    assert.equal((await launch(token())).status, 200);
+    assert.deepEqual(
+      fetchImpl.requests.map((r) => new URL(r.url).pathname),
+      [
+        "/api/apps/app123/users/provisions",
+        "/api/apps/app123/embed-url",
+        "/api/apps/app123/users/provisions",
+        "/api/apps/app123/embed-url",
+      ],
+    );
+    assert.deepEqual(PATHS, { provision: "/users/provisions", mint: "/embed-url" });
+    for (const file of ["connectors/base44.mjs", "connectors/connector.mjs", "adapter.mjs", "health-check.mjs"]) {
+      const source = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
+      assert.doesNotMatch(source.replace(/^\s*(\*|\/\/).*$/gm, ""), /embed-tokens/, `${file} calls the retired path`);
+    }
+    const fake = fakeBase44();
+    const retired = await fake.api("POST", "/api/apps/app123/embed-tokens", { authorization: `Bearer ${B44_KEY}`, "x-active-workspace-id": "ws_tests_only" }, "{}");
+    assert.equal(retired.status, 404);
+  });
+
+  test("a personal access token goes as a Bearer header, a workspace API key as api_key; both with the workspace id", async () => {
+    for (const [credential, present, absent] of [
+      ["personal_access_token", "authorization", "api_key"],
+      ["workspace_api_key", "api_key", "authorization"],
+    ]) {
+      const fake = fakeBase44();
+      const fetchImpl = fetchInto(fake);
+      const { launch } = await startAdapter({ fake, connector: base44With(fetchImpl, { credential }) });
+      assert.equal((await launch(token())).status, 200, credential);
+      const sent = fetchImpl.requests[0].headers;
+      assert.ok(sent[present], credential);
+      assert.equal(sent[absent], undefined, credential);
+      assert.equal(sent["x-active-workspace-id"], "ws_tests_only");
+    }
+    assert.throws(() => base44With(undefined, { credential: undefined }), /credential/);
+    assert.throws(() => base44With(undefined, { credential: "password" }), /credential/);
+    assert.throws(() => base44With(undefined, { workspaceId: undefined }), /workspaceId/);
+  });
+
+  test("the link's lifetime is read from expires_in, never assumed, and an answer without a sane one is refused", async () => {
+    const fake = fakeBase44();
+    fake.settings.expiresIn = 45;
+    const res = await (await startAdapter({ fake })).launch(token());
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.expiresIn, 45);
+    for (const expires of [undefined, 0, -1, "60", 1.5, 86_400]) {
+      const fetchImpl = async (url) =>
+        String(url).endsWith("/embed-url")
+          ? new Response(JSON.stringify({ token: "t", expires_in: expires, embed_url: `${BUILDER}/embed-login?token=t` }), { status: 200 })
+          : documented(url);
+      const refused = await (await startAdapter({ connector: base44With(fetchImpl) })).launch(token());
+      assert.equal(refused.status, 502, String(expires));
+    }
+  });
+
+  test("Base44 keeps an existing user's role: a PROMOTION signs in with the lower role and is flagged", async () => {
+    const fake = fakeBase44();
+    assert.equal((await (await startAdapter({ fake, authorize: member() })).launch(token())).status, 200);
+    const promoted = await startAdapter({ fake, authorize: admin() });
+    assert.equal((await promoted.launch(token())).status, 200);
+    assert.equal(fake.admin.roleOf(MEMBER), "user", "the builder still holds the member role");
+    const entry = promoted.handler.ledger.get(COMPANY_A, MEMBER);
+    assert.equal(entry.heldRole, "user");
+    assert.equal(entry.wantedRole, "admin");
+    assert.deepEqual(entry.flags.map((f) => f.reason), ["role_change_pending"]);
+    assert.ok(promoted.events.some((e) => e.type === "builder_role_change_pending"));
+  });
+
+  test("a DEMOTION is refused (409), never signed in as an admin, until the role is changed in the builder", async () => {
+    const fake = fakeBase44();
+    assert.equal((await (await startAdapter({ fake, authorize: admin() })).launch(token())).status, 200);
+    const minted = fake.calls.embedUrls;
+    const demoted = await startAdapter({ fake, authorize: member() });
+    const res = await demoted.launch(token());
+    assert.equal(res.status, 409);
+    assert.equal(res.body.error.code, "ROLE_CHANGE_PENDING");
+    assert.equal(fake.calls.embedUrls, minted, "no sign in link was minted");
+    assert.deepEqual(demoted.handler.ledger.get(COMPANY_A, MEMBER).flags.map((f) => f.reason), ["role_change_pending"]);
+
+    // An operator lowers the role in Base44 by hand; the next launch works and the flag clears.
+    fake.admin.setRole(MEMBER, "user");
+    assert.equal((await demoted.launch(token())).status, 200);
+    assert.deepEqual(demoted.handler.ledger.get(COMPANY_A, MEMBER).flags, []);
+  });
+
+  test("a role the adapter does not know (set by hand in the builder) is refused, never assumed lower", async () => {
+    const fake = fakeBase44();
+    const first = await startAdapter({ fake, authorize: member() });
+    assert.equal((await first.launch(token())).status, 200);
+    fake.admin.setRole(MEMBER, "owner");
+    assert.equal((await first.launch(token())).status, 409);
+  });
+
+  test("privileged_user (the app's owner or an editor) is an operator error: flagged, never retried", async () => {
+    const fake = fakeBase44();
+    fake.settings.privileged.add(MEMBER);
+    const { launch, handler, events } = await startAdapter({ fake });
+    const res = await launch(token());
+    assert.equal(res.status, 502);
+    assert.equal(res.body.error.code, "BUILDER_MISCONFIGURED");
+    assert.equal(fake.calls.embedUrls, 1, "one mint attempt, no retry");
+    assert.ok(handler.ledger.get(COMPANY_A, MEMBER).flags.some((f) => f.reason === "privileged_user"));
+    assert.deepEqual(events.at(-1), { type: "launch_refused", stage: "connector", reason: "embed_url_privileged_user", kind: "operator" });
+  });
+
+  test("an access request pending in the builder is told as such (403 ACCESS_PENDING_IN_APP)", async () => {
+    const fake = fakeBase44();
+    fake.settings.pending.add(MEMBER);
+    const res = await (await startAdapter({ fake })).launch(token());
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, "ACCESS_PENDING_IN_APP");
+  });
+
+  test("a member the Workspace stops authorizing is refused AND their builder account is flagged for removal", async () => {
+    const fake = fakeBase44();
+    const before = await startAdapter({ fake });
+    assert.equal((await before.launch(token())).status, 200);
+    const revoked = await startAdapter({ fake, authorize: stubAuthorize({ deny: "forbidden" }) });
+    // The same ledger, as a real (persistent) one would be across requests.
+    const ledger = before.handler.ledger;
+    const shared = await startAdapter({ fake, authorize: stubAuthorize({ deny: "forbidden" }), ledger });
+    assert.equal((await shared.launch(token())).status, 403);
+    assert.deepEqual(ledger.get(COMPANY_A, MEMBER).flags.map((f) => f.reason), ["access_revoked"]);
+    assert.ok(shared.events.some((e) => e.type === "builder_accounts_to_remove" && e.reason === "access_revoked"));
+    // A member with no builder account has nothing to flag.
+    assert.equal((await revoked.launch(token())).status, 403);
+    assert.equal(revoked.handler.ledger.listAll().length, 0);
+  });
+});
+
 describe("the connector contract", () => {
   test("a malformed app id, a missing key or a malformed role name throws at start up", () => {
     assert.throws(() => base44With(undefined, { appId: "../x" }));
+    assert.throws(() => base44With(undefined, { appId: undefined }), /appId/);
     assert.throws(() => base44With(undefined, { apiKey: "" }));
     assert.throws(() => base44With(undefined, { roles: { admin: "Admin\r\nX-Evil: 1", member: "user" } }));
   });
@@ -375,6 +510,7 @@ describe("naming", () => {
       }
     };
     walk(root);
+    walk(fileURLToPath(new URL("../records-front-end/", import.meta.url)));
     assert.equal(hits.length, 1, hits.join("\n"));
     assert.match(hits[0], /README\.md:/);
   });

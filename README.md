@@ -15,20 +15,27 @@ Copy the boundaries. Replace the storage.
 | ----------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------- |
 | [`examples/sdui-todo`](./examples/sdui-todo)               | **Server-driven UI.** You return block JSON; the workspace renders it.        | you want the default, fastest path          |
 | [`examples/embedded-team-app`](./examples/embedded-team-app) | **Full-page embed.** The workspace frames a page on your own origin.          | you need your own UI inside the workspace   |
-| [`examples/builder-adapter`](./examples/builder-adapter) | **Apps made in AI builders.** An app from Lovable, Replit, Base44 or Zite, inside the workspace. A proof of concept, tested against stand ins. | you are bringing a builder app into the workspace |
+| [`examples/builder-adapter`](./examples/builder-adapter) | **Apps made in AI builders.** A hosted builder app (Base44 first) inside the workspace, signed in for the member. Tested against stand ins. | you are bringing a no code builder app into the workspace |
+| [`examples/records-front-end`](./examples/records-front-end) | **A code front end on a client's own table.** Lists and creates records in one Airtable table, scoped to the member's organization. Tested against a stand in. | the data lives in Airtable or Zapier Tables |
 
-All three serve the whole contract: health, manifest, owner-scoped resources, ⌘K
-search, subject merge (folding one person into another when their emails are
-linked), organization export and app offboarding (on by default: hand an
+All four serve the contract: health, manifest, owner-scoped resources, ⌘K
+search, organization export and app offboarding (on by default: hand an
 organization its data, and delete it when it uninstalls you), and the checks
-the workspace's certification harness runs. None
-needs a framework or a build step: plain Node.js, `node:test`, and Zod.
+the workspace's certification harness runs. All but the records front end also
+serve subject merge (folding one person into another when their emails are
+linked); it leaves merge out because that would rewrite the client's own rows.
+None needs a framework or a build step: plain Node.js, `node:test`, and Zod.
 
 **Apps made in AI builders.** If the builder gives you code (Lovable,
-Replit), the app speaks the handshake itself: follow
+Replit, and likely Bolt, v0, FlutterFlow and WeWeb), the app speaks the
+handshake itself: follow
 [`DIRECT-PATH.md`](./examples/builder-adapter/DIRECT-PATH.md). If it does not
-(Base44, Zite), the [Builder Adapter](./examples/builder-adapter) signs the
-member into the builder's hosted app for you.
+(Base44), the [Builder Adapter](./examples/builder-adapter) signs the member
+into the builder's hosted app for you. Airtable and Zapier Interfaces and
+Notion pages cannot take a Workspace identity at all: they embed as content
+only, and the way to bring that data in with real identity is a code front
+end like [`records-front-end`](./examples/records-front-end). The full routing
+table is in [`connectors/README.md`](./examples/builder-adapter/connectors/README.md).
 
 ## Quick start
 
@@ -63,6 +70,15 @@ settings ([its README](./examples/builder-adapter/README.md)):
 ```bash
 cp examples/builder-adapter/.env.example examples/builder-adapter/.env
 npm run start:adapter
+npm run adapter:health      # can the builder app still be opened inside the workspace?
+```
+
+And the records front end, with an Airtable token and table
+([its README](./examples/records-front-end/README.md)):
+
+```bash
+cp examples/records-front-end/.env.example examples/records-front-end/.env
+npm run start:records
 ```
 
 ## What it teaches

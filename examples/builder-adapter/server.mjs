@@ -35,6 +35,14 @@ setInterval(() => {
   handler.offboarding.runDue().catch(() => console.error(JSON.stringify({ type: "offboard_sweep_failed" })));
 }, 60_000).unref();
 
+// The provisioning ledger, reconciled on a schedule. The report names accounts
+// to remove or change in the builder, so only its counts are logged (the
+// "reconciled" event); a real service sends the report to its operators
+// (docs/decisions/0001-builder-adapter-deployment.md).
+setInterval(() => {
+  handler.reconcile().catch(() => console.error(JSON.stringify({ type: "reconcile_failed" })));
+}, config.reconcileMs).unref();
+
 http.createServer(handler).listen(config.port, () => {
   console.log(`builder-adapter listening on http://127.0.0.1:${config.port}`);
   console.log(`  slug              ${config.slug}`);
