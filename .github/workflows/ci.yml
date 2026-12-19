@@ -42,6 +42,8 @@ jobs:
   adapter-browser:
     name: Builder adapter browser test (full Chromium)
     runs-on: ubuntu-latest
+    # A browser that never exits must fail the job, not hold a runner for six hours.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -57,6 +59,8 @@ jobs:
   adapter-webkit:
     name: Builder adapter browser test (Playwright WebKit, not Safari)
     runs-on: ubuntu-latest
+    # A browser that never exits must fail the job, not hold a runner for six hours.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5

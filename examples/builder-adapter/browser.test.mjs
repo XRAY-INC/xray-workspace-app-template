@@ -54,6 +54,8 @@ let playwright;
 let browser;
 let server;
 let proxy;
+/** Every socket a CONNECT tunnel opened, so teardown can end them (see after()). */
+const tunnels = new Set();
 let certDir;
 let port;
 let fake;
@@ -139,6 +141,10 @@ before(async () => {
       return;
     }
     const upstream = net.connect(port, "127.0.0.1", () => {
+      for (const s of [socket, upstream]) {
+        tunnels.add(s);
+        s.on("close", () => tunnels.delete(s));
+      }
       socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (head?.length) upstream.write(head);
       upstream.pipe(socket);
@@ -207,7 +213,15 @@ before(async () => {
 });
 
 after(async () => {
-  await browser?.close();
+  // Teardown must end, or the process never exits. On Linux, WebKit leaves
+  // its CONNECT tunnels open after the browser closes, and `close()` on a
+  // server waits for every connection to end: in CI the job ran for hours
+  // after every test had passed. So: a bounded browser close, then end every
+  // tunnel and every keep alive connection before closing the servers.
+  await Promise.race([browser?.close(), new Promise((r) => setTimeout(r, 15_000).unref())]);
+  for (const socket of tunnels) socket.destroy();
+  proxy?.closeAllConnections?.();
+  server?.closeAllConnections?.();
   await new Promise((r) => (proxy ? proxy.close(r) : r()));
   await new Promise((r) => (server ? server.close(r) : r()));
   if (certDir) rmSync(certDir, { recursive: true, force: true });
