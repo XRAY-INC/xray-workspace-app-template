@@ -361,7 +361,14 @@ export function createAdapterHandler(options) {
     if (!current.ok) {
       onEvent({ type: "launch_refused", stage: "authorize", reason: current.reason });
       if (current.reason === "expired") return fail(res, 401, "TOKEN_EXPIRED", "That workspace token has expired.");
-      return fail(res, 403, "FORBIDDEN", "Your workspace access to this app has changed.");
+      // Only the workspace saying "no" is a 403. A timeout, a network error, a
+      // 429 or 5xx, or an answer we could not trust means we could not FIND
+      // OUT, which is still a refusal but not one to blame on the member's
+      // access (the same split as embedded-team-app's `authenticate`).
+      if (current.reason === "forbidden") {
+        return fail(res, 403, "NOT_AUTHORIZED", "Your workspace access to this app has changed.");
+      }
+      return fail(res, 503, "AUTHORIZATION_UNAVAILABLE", "Could not confirm your access. Try again.");
     }
 
     let answer;

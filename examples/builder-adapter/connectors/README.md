@@ -66,6 +66,12 @@ this member may use the app.
   (default `admin`); everyone else gets `ADAPTER_BASE44_MEMBER_ROLE` (default
   `user`). The role comes from the authorize callback, never from the token's
   advisory `orole` claim. Confirm the role names in the client's Base44 app.
+- **Demotion.** Provisioning is documented as idempotent, not as updating an
+  existing user's role. If the provision answer names a role other than the
+  one sent, the launch is refused (`provision_role_not_applied`), so a demoted
+  admin is never signed in as an admin on the adapter's word. If the answer
+  names no role, the adapter cannot tell. A session already open in the app
+  is Base44's to end; losing Workspace access does not sign anyone out of it.
 - **Rate limit.** Base44 documents 60 embedded sign ins per minute per app. A
   `429` becomes a `429 RATE_LIMITED` with `Retry-After: 60`, and the page says
   "Too many sign ins to this app just now. Try again in a minute."
@@ -75,7 +81,8 @@ this member may use the app.
   below.
 - **Not confirmed live.** The API host, role names, any field beyond `email`,
   `role`, `target` and `embed_url`, how the limit is answered, the plan the
-  API keys need, and whether the session cookie is `Partitioned`.
+  API keys need, whether the session cookie is `Partitioned`, whether
+  provisioning updates an existing user's role, and how long a session lives.
 
 ## Zite: design note, no code
 

@@ -15,7 +15,7 @@
     "test": "npm run test:embedded && npm run test:sdui && npm run test:adapter",
     "test:embedded": "node --test examples/embedded-team-app/server.test.mjs examples/embedded-team-app/security.test.mjs examples/embedded-team-app/contract.test.mjs examples/embedded-team-app/privacy.test.mjs",
     "test:sdui": "node --test examples/sdui-todo/server.test.mjs examples/sdui-todo/privacy.test.mjs && node --import tsx --test examples/sdui-todo/todo-contract.test.ts",
-    "test:adapter": "node --test examples/builder-adapter/adapter.test.mjs examples/builder-adapter/certification.test.mjs examples/builder-adapter/config.test.mjs",
+    "test:adapter": "node --test examples/builder-adapter/adapter.test.mjs examples/builder-adapter/certification.test.mjs examples/builder-adapter/config.test.mjs examples/builder-adapter/direct-path.test.mjs",
     "test:browser": "node --test examples/embedded-team-app/browser.test.mjs",
     "test:adapter:browser": "node --test examples/builder-adapter/browser.test.mjs",
     "test:adapter:browser:webkit": "node --test examples/builder-adapter/browser.webkit.test.mjs",

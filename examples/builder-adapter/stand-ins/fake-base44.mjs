@@ -7,6 +7,11 @@
  * Switches that model what a real builder might do:
  *   cookieMode:       "plain" (SameSite=None) or "partitioned" (adds Partitioned)
  *   frameAncestors:   the origins the app's CSP lets frame it
+ *   provisionRole:    "update" (an existing user gets the role sent) or
+ *                     "keep" (an existing user keeps the role they had; the
+ *                     answer names the role actually held). Base44's docs
+ *                     call provisioning idempotent and say no more, so
+ *                     "keep" is the case the connector has to survive.
  */
 import { randomBytes } from "node:crypto";
 
@@ -15,7 +20,7 @@ export function createFakeBase44({ apiKey, workspaceId, appId, publicOrigin, coo
   const launchTokens = new Map();
   const sessions = new Map();
   const calls = { provisions: 0, embedUrls: 0, logins: 0, refusedLogins: 0 };
-  const settings = { cookieMode, frameAncestors };
+  const settings = { cookieMode, frameAncestors, provisionRole: "update" };
 
   function authorized(headers) {
     return headers.authorization === `Bearer ${apiKey}` && (!workspaceId || headers["x-active-workspace-id"] === workspaceId);
@@ -30,6 +35,8 @@ export function createFakeBase44({ apiKey, workspaceId, appId, publicOrigin, coo
     if (path === `/api/apps/${appId}/users/provisions`) {
       calls.provisions += 1;
       if (typeof parsed.email !== "string" || !parsed.email.includes("@")) return json(400, { error: "email" });
+      const existing = users.get(parsed.email);
+      if (existing && settings.provisionRole === "keep") return json(200, { email: parsed.email, role: existing.role });
       users.set(parsed.email, { role: parsed.role });
       return json(200, { email: parsed.email, role: parsed.role });
     }

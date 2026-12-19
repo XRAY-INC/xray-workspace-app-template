@@ -22,7 +22,13 @@
  *     per app) is answered;
  *   - which plan the workspace API keys need;
  *   - whether the app's session cookie is `Partitioned` (see ../README.md:
- *     without it, a member with third party cookies blocked looks signed out).
+ *     without it, a member with third party cookies blocked looks signed out);
+ *   - whether provisioning an EXISTING user changes their role, and whether
+ *     the answer names the role held (`role`). If it names one that is not
+ *     the role sent, the launch is refused (`provision_role_not_applied`);
+ *   - how long a Base44 session lives. The adapter decides at every launch,
+ *     but a session already open in the app is Base44's to end: losing
+ *     Workspace access does not sign anyone out of the builder app.
  *
  * Base44's docs also say an app that requires MFA cannot use embedded sign in.
  * Such an app answers with an error here and the adapter fails closed; turn
@@ -125,11 +131,18 @@ export function createBase44Connector(options) {
      */
     async launch(access) {
       const appPath = `/api/apps/${encodeURIComponent(appId)}`;
-      const provisioned = await post(`${appPath}/users/provisions`, {
-        email: access.email,
-        role: roleFor(access),
-      });
+      const role = roleFor(access);
+      const provisioned = await post(`${appPath}/users/provisions`, { email: access.email, role });
       if (!provisioned.ok) return refuse(`provision_${provisioned.reason}`, provisioned.kind);
+      // The role must follow the member's CURRENT Workspace role, demotions
+      // included. Base44's docs call provisioning idempotent without saying
+      // whether that updates an existing user's role. When the answer names
+      // the role held and it is not the one sent (a demoted admin who is still
+      // an admin in the app), refuse rather than sign them in with more than
+      // they now have. An answer that names no role proves nothing either way:
+      // a live test has to settle it (README, "Not proven yet").
+      const held = provisioned.json?.role;
+      if (typeof held === "string" && held !== role) return refuse("provision_role_not_applied");
 
       const minted = await post(`${appPath}/embed-url`, { email: access.email, target });
       if (!minted.ok) return refuse(`embed_url_${minted.reason}`, minted.kind);

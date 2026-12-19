@@ -71,7 +71,7 @@ Every API route the page calls goes through one gate. The shape, for any
 Node style server (Express, Hono, a Replit server, a Supabase edge function):
 
 ```js
-import { verifyIdentityToken } from "./identity-token.mjs";
+import { isRealTenant, verifyIdentityToken } from "./identity-token.mjs";
 import { authorizeRequest } from "./authorize.mjs";
 
 const config = {
@@ -93,6 +93,10 @@ export async function gate(req, { write = false } = {}) {
   });
   if (!verified.ok) return { status: 401, code: verified.reason === "expired" ? "TOKEN_EXPIRED" : "UNAUTHENTICATED" };
   const { identity } = verified; // identity.email and identity.companyId are the ONLY identity you use
+  // An org-export token is for the organization export and nothing else; never a way in.
+  if (identity.scope.includes("org-export")) return { status: 403, code: "SCOPE_INSUFFICIENT" };
+  // A demo or placeholder organization is never a tenant: store and read nothing under it.
+  if (!isRealTenant(identity.companyId)) return { status: 403, code: "TENANT_NOT_ELIGIBLE" };
 
   if (!write) return { access: { email: identity.email, companyId: identity.companyId, isAdmin: false } };
 
@@ -113,6 +117,8 @@ The rules this keeps, and the reference that answers each the same way
 | Situation | Answer |
 | --- | --- |
 | No token, a bad signature, wrong audience, expired | `401` (`TOKEN_EXPIRED` only for a genuinely expired one, so the page knows to re-announce) |
+| An `org-export` token used anywhere but the export | `403 SCOPE_INSUFFICIENT` |
+| A demo or placeholder organization | `403 TENANT_NOT_ELIGIBLE` |
 | A read only token trying to write | `403 SCOPE_INSUFFICIENT` |
 | The workspace says the member is no longer allowed | `403 NOT_AUTHORIZED` |
 | The workspace cannot be reached, times out, or answers oddly | `503`, never an allow |

@@ -217,8 +217,11 @@ What this means for the strategy:
 The unit tests ([`adapter.test.mjs`](./adapter.test.mjs)) hold the rest: a
 tampered, expired, foreign or non `embed` token is refused before Base44 is
 called; a demo organization never gets a builder account; a member the
-Workspace no longer authorizes is refused; the builder role follows the
-callback, not the token's claim; every Base44 failure, including a link on a
+Workspace no longer authorizes is refused with a 403, and a Workspace that
+cannot be asked (timeout, network, 429, 5xx, an answer it cannot trust) is a
+503 the page explains as "try again", never "you have no access"; the builder
+role follows the callback, not the token's claim, and a demoted admin whose
+old role the builder kept is refused, not signed in; every Base44 failure, including a link on a
 foreign origin or a redirect, fails closed; a Base44 `429` becomes a `429`
 the page explains; a link works once; audit events carry no token, link, key
 or email; the adapter refuses to start with a connector for another origin.
@@ -231,6 +234,14 @@ variable with placeholders.
 - **Real builders.** Base44's API host, role names and fields are taken from
   its docs (read 2026-12-19), not from a live call. Every assumption is listed
   at the top of [`connectors/base44.mjs`](./connectors/base44.mjs).
+- **Demotion and removal inside the builder.** The adapter decides at every
+  launch. Whether Base44's provisioning changes an existing user's role is
+  not documented: if its answer names the role held and that is not the role
+  sent, the launch is refused; if it names none, a demoted admin may still be
+  an admin inside the app. And a session already open in the builder app is
+  the builder's to end: losing Workspace access does not sign anyone out of
+  it. Until a live test settles both, remove or demote people in the builder
+  app as well when their Workspace access changes.
 - **Real Safari, and phones.** Only Chromium and Playwright WebKit ran here.
 - **Real certification.** The mirror follows the harness's code; the real
   harness has not run against a deployed adapter.
@@ -248,6 +259,7 @@ Record answers here as they arrive.
 | Is the access record the right answer for certifying an adapter, or should the platform certify an embed only app without records? | Workspace team | |
 | Should an adapter's export say `complete: false` because the builder app's own records live elsewhere? | Workspace team | |
 | Base44: live API host, role names, plan for workspace API keys, how the rate limit is answered, cookie type | Live test with an XRAY Base44 account | |
+| Base44: does provisioning an existing user change their role, does its answer name the role held, and how long does an app session live? | Live test with an XRAY Base44 account | |
 | Zite: app SSO protocols, custom provider support, terms for agency hosting | Zite sales | |
 | Lovable: can a published app set `frame-ancestors`, and does it keep the handshake files intact on edits? | Live test (XRAY has a Lovable account) | |
 | Replit: default framing behaviour of deployments | Live test | |

@@ -143,6 +143,27 @@ describe("launching the builder app", () => {
     assert.equal(JSON.parse(member.fetchImpl.requests[0].body).role, "staff");
   });
 
+  test("a demoted admin is never signed in as an admin: if the builder keeps the old role, the launch is refused", async () => {
+    const fresh = () => createFakeBase44({ apiKey: B44_KEY, appId: "app123", publicOrigin: BUILDER, now: () => NOW_MS });
+
+    // A builder that updates the role on every provision: the demotion lands.
+    const updating = fresh();
+    assert.equal((await (await startAdapter({ fake: updating, authorize: stubAuthorize({ orgRole: "ADMIN" }) })).launch(token())).status, 200);
+    assert.equal((await (await startAdapter({ fake: updating, authorize: stubAuthorize({ orgRole: "MEMBER" }) })).launch(token())).status, 200);
+
+    // A builder that keeps an existing user's role and says so: refused, and no launch URL is minted.
+    const keeping = fresh();
+    keeping.settings.provisionRole = "keep";
+    assert.equal((await (await startAdapter({ fake: keeping, authorize: stubAuthorize({ orgRole: "ADMIN" }) })).launch(token())).status, 200);
+    const minted = keeping.calls.embedUrls;
+    const demoted = await startAdapter({ fake: keeping, authorize: stubAuthorize({ orgRole: "MEMBER" }) });
+    const res = await demoted.launch(token());
+    assert.equal(res.status, 502);
+    assert.equal(res.body.error.code, "BUILDER_UNAVAILABLE");
+    assert.equal(keeping.calls.embedUrls, minted);
+    assert.deepEqual(demoted.events.at(-1), { type: "launch_refused", stage: "connector", reason: "provision_role_not_applied" });
+  });
+
   test("the role comes from the callback, never from the token's advisory orole claim", async () => {
     const { launch, fetchImpl } = await startAdapter({ authorize: stubAuthorize({ orgRole: "MEMBER" }) });
     assert.equal((await launch(token({ orole: "OWNER" }))).status, 200);
@@ -184,10 +205,27 @@ describe("launching the builder app", () => {
   });
 
   test("a member the Workspace no longer authorizes is refused before the builder is called", async () => {
-    const { launch, base44, events } = await startAdapter({ authorize: stubAuthorize({ deny: "inactive" }) });
-    assert.equal((await launch(token())).status, 403);
+    const { launch, base44, events } = await startAdapter({ authorize: stubAuthorize({ deny: "forbidden" }) });
+    const res = await launch(token());
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, "NOT_AUTHORIZED");
     assert.equal(base44.calls.provisions, 0);
-    assert.deepEqual(events.at(-1), { type: "launch_refused", stage: "authorize", reason: "inactive" });
+    assert.deepEqual(events.at(-1), { type: "launch_refused", stage: "authorize", reason: "forbidden" });
+  });
+
+  test("a Workspace that cannot answer is a 503, never 'you have no access', and never an allow", async () => {
+    // Every reason authorize.mjs gives besides `forbidden` and `expired`.
+    for (const reason of ["network", "timeout", "rate_limited", "unavailable", "redirect", "malformed", "schema", "too_large", "subject_mismatch", "tenant_mismatch", "asof_stale"]) {
+      const { launch, base44 } = await startAdapter({ authorize: stubAuthorize({ deny: reason }) });
+      const res = await launch(token());
+      assert.equal(res.status, 503, reason);
+      assert.equal(res.body.error.code, "AUTHORIZATION_UNAVAILABLE", reason);
+      assert.equal(base44.calls.provisions, 0, reason);
+    }
+    const client = readFileSync(new URL("./public/adapter-client.mjs", import.meta.url), "utf8");
+    // The page keeps "ask an admin" for a 403 only.
+    assert.match(client, /response\.status === 403\s*\?\s*"You don’t have access/);
+    assert.match(client, /response\.status === 503/);
   });
 
   test("a token that expires while the builder is being asked is refused, and no link reaches the page", async () => {

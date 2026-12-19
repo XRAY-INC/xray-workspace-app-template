@@ -43,6 +43,8 @@ async function launch(token) {
         ? "You don’t have access to this app. Ask an organization admin."
         : response.status === 429
           ? "Too many sign ins to this app just now. Try again in a minute."
+          : response.status === 503
+            ? "We couldn’t confirm your access just now. Re-open the app in a moment to try again."
           : "This app couldn’t sign you in. Re-open it from the workspace to try again.",
     );
   }
