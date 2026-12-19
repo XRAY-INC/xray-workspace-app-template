@@ -11,12 +11,14 @@
   "scripts": {
     "start:embedded": "node --env-file=examples/embedded-team-app/.env examples/embedded-team-app/server.mjs",
     "start:sdui": "node examples/sdui-todo/server.mjs",
-    "test": "npm run test:embedded && npm run test:sdui",
+    "test": "npm run test:embedded && npm run test:sdui && npm run test:adapter",
     "test:embedded": "node --test examples/embedded-team-app/server.test.mjs examples/embedded-team-app/security.test.mjs examples/embedded-team-app/contract.test.mjs examples/embedded-team-app/privacy.test.mjs",
     "test:sdui": "node --test examples/sdui-todo/server.test.mjs examples/sdui-todo/privacy.test.mjs && node --import tsx --test examples/sdui-todo/todo-contract.test.ts",
+    "test:adapter": "node --test examples/builder-adapter/adapter.test.mjs",
     "test:browser": "node --test examples/embedded-team-app/browser.test.mjs",
+    "test:adapter:browser": "node --test examples/builder-adapter/browser.test.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "check": "npm run typecheck && npm test && npm run test:browser"
+    "check": "npm run typecheck && npm test && npm run test:browser && npm run test:adapter:browser"
   },
   "dependencies": {
     "zod": "^4.4.3"

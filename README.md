@@ -15,8 +15,10 @@ Copy the boundaries. Replace the storage.
 | ----------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------- |
 | [`examples/sdui-todo`](./examples/sdui-todo)               | **Server-driven UI.** You return block JSON; the workspace renders it.        | you want the default, fastest path          |
 | [`examples/embedded-team-app`](./examples/embedded-team-app) | **Full-page embed.** The workspace frames a page on your own origin.          | you need your own UI inside the workspace   |
+| [`examples/builder-adapter`](./examples/builder-adapter) | **Proof of concept.** An app made in an AI builder (Lovable, Replit, Base44, Zite), inside the workspace. | you are migrating or integrating a builder app |
 
-Both serve the whole contract: health, manifest, owner-scoped resources, ⌘K
+The first two serve the whole contract (the builder adapter is a proof of
+concept and does not yet): health, manifest, owner-scoped resources, ⌘K
 search, subject merge (folding one person into another when their emails are
 linked), organization export and app offboarding (on by default: hand an
 organization its data, and delete it when it uninstalls you), and the checks
