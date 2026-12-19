@@ -13,9 +13,20 @@
  * adapter mints a new one every time the frame loads.
  *
  * NOT YET CONFIRMED against the live API (no Base44 account was used to
- * build this): the API host, the exact role names, and any field beyond
- * `email`, `role`, `target` and `embed_url`. Everything a live test needs to
- * check is listed in ../README.md, "What the stand-in assumes".
+ * build this). Every assumption a live test has to check:
+ *   - the API host (`apiBase`; the config has no default on purpose);
+ *   - the role names (`admin` and `user` by default; both configurable,
+ *     ADAPTER_BASE44_ADMIN_ROLE and ADAPTER_BASE44_MEMBER_ROLE);
+ *   - any field beyond `email`, `role`, `target` and `embed_url`;
+ *   - that `429` is how the documented limit (60 embedded sign ins per minute
+ *     per app) is answered;
+ *   - which plan the workspace API keys need;
+ *   - whether the app's session cookie is `Partitioned` (see ../README.md:
+ *     without it, a member with third party cookies blocked looks signed out).
+ *
+ * Base44's docs also say an app that requires MFA cannot use embedded sign in.
+ * Such an app answers with an error here and the adapter fails closed; turn
+ * MFA off for the app, or use Base44's app SSO instead (connectors/README.md).
  *
  * Rules this file keeps, whatever the live API turns out to be:
  *   - The API key never leaves the server.
@@ -28,8 +39,8 @@
 
 const MAX_BODY_BYTES = 16 * 1024;
 
-function refuse(reason) {
-  return { ok: false, reason };
+function refuse(reason, kind) {
+  return kind ? { ok: false, reason, kind } : { ok: false, reason };
 }
 
 /**
@@ -40,7 +51,7 @@ function refuse(reason) {
  *   workspaceId?: string,   // sent as X-Active-Workspace-Id when given
  *   appOrigin: string,      // the only origin an embed URL may point at
  *   target?: "live_site" | "latest_preview" | "live_preview",
- *   roleFor?: (access: {isAdmin: boolean}) => string,
+ *   roles?: {admin: string, member: string},   // the Base44 role for a Workspace admin, and for everyone else
  *   fetchImpl?: typeof fetch,
  *   timeoutMs?: number,
  * }} options
@@ -53,13 +64,19 @@ export function createBase44Connector(options) {
     workspaceId,
     appOrigin,
     target = "live_site",
-    roleFor = (access) => (access.isAdmin ? "admin" : "user"),
+    roles = { admin: "admin", member: "user" },
     fetchImpl = fetch,
     timeoutMs = 3_000,
   } = options;
 
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(appId))) throw new Error("base44: appId is malformed");
   if (typeof apiKey !== "string" || apiKey.length < 16) throw new Error("base44: apiKey is missing");
+  for (const role of [roles?.admin, roles?.member]) {
+    if (typeof role !== "string" || !/^[a-z][a-z0-9_-]{0,31}$/.test(role)) throw new Error("base44: a role name is malformed");
+  }
+  // The role comes from the RECONCILED Workspace role (authorize.mjs), never
+  // from the token's advisory `orole` claim and never from the browser.
+  const roleFor = (access) => (access.isAdmin === true ? roles.admin : roles.member);
   const base = new URL(apiBase);
   const allowedOrigin = new URL(appOrigin).origin;
 
@@ -85,6 +102,9 @@ export function createBase44Connector(options) {
     } catch {
       return refuse("network");
     }
+    // Base44 documents 60 embedded sign ins per minute per app. A 429 is told
+    // apart so the member reads "try again in a minute", not "broken".
+    if (response.status === 429) return refuse("status_429", "rate_limited");
     if (response.status < 200 || response.status > 299) return refuse(`status_${response.status}`);
     const text = await response.text();
     if (Buffer.byteLength(text) > MAX_BODY_BYTES) return refuse("oversized");
@@ -109,10 +129,10 @@ export function createBase44Connector(options) {
         email: access.email,
         role: roleFor(access),
       });
-      if (!provisioned.ok) return refuse(`provision_${provisioned.reason}`);
+      if (!provisioned.ok) return refuse(`provision_${provisioned.reason}`, provisioned.kind);
 
       const minted = await post(`${appPath}/embed-url`, { email: access.email, target });
-      if (!minted.ok) return refuse(`embed_url_${minted.reason}`);
+      if (!minted.ok) return refuse(`embed_url_${minted.reason}`, minted.kind);
 
       const raw = minted.json?.embed_url;
       if (typeof raw !== "string" || raw.length > 2048) return refuse("embed_url_shape");

@@ -41,10 +41,22 @@ async function launch(token) {
     return show(
       response.status === 403
         ? "You don’t have access to this app. Ask an organization admin."
-        : "This app couldn’t sign you in. Re-open it from the workspace to try again.",
+        : response.status === 429
+          ? "Too many sign ins to this app just now. Try again in a minute."
+          : "This app couldn’t sign you in. Re-open it from the workspace to try again.",
     );
   }
-  const { launchUrl } = await response.json();
+  let launchUrl;
+  try {
+    launchUrl = (await response.json())?.data?.launchUrl;
+  } catch {
+    launchUrl = undefined;
+  }
+  // The backend already pinned the link to the builder's origin, and the
+  // page's CSP (frame-src) allows nothing else; a missing link is a failure.
+  if (typeof launchUrl !== "string") {
+    return show("This app couldn’t sign you in. Re-open it from the workspace to try again.");
+  }
   frame.src = launchUrl;
   frame.hidden = false;
   status.hidden = true;

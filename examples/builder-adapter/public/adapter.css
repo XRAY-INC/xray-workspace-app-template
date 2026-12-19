@@ -1,6 +1,13 @@
+/* The workspace names this page in its top bar, so there is no visible title
+   (an sr-only <h1> only) and the status line starts right under the header,
+   on the workspace's gutters: 16px, 24px from 640px, 32px from 768px. */
 html, body, main { margin: 0; height: 100%; }
-body { font-family: system-ui, sans-serif; }
-#status { margin: 0; padding: 16px; }
+body { font-family: system-ui, sans-serif; background: #fff; color: #111; }
+html[data-theme="dark"] body { background: #0b1220; color: #e8edf5; }
+#status { margin: 0; padding: 0 16px; line-height: 2.5; }
+@media (min-width: 640px) { #status { padding: 0 24px; } }
+@media (min-width: 768px) { #status { padding: 0 32px; } }
+/* The builder's app gets the whole frame: it draws its own gutters. */
 #app { display: block; width: 100%; height: 100%; border: 0; }
 #app[hidden], #status[hidden] { display: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
