@@ -1,7 +1,7 @@
 # 0001. Where the Builder Adapter runs
 
-**Status: accepted, option C** (2026-12-19). Three follow up calls below are
-still open, and no new repository, service or registration exists yet.
+**Status: accepted, option C** (2026-12-19). Its four follow ups are decided
+and done (Decision). No client deployment or registration exists yet.
 
 **Date:** 2026-12-19
 
@@ -79,13 +79,20 @@ into the core product, and changes there are the platform team's to make.
 ## Tenancy
 
 Clone per tenant: one builder app, one adapter deployment, one registration,
-per client, keyed by `companyId`. This is a design, not code. Today the
-adapter does not refuse a `companyId` itself; it relies on the Workspace
-installing the registration only for that client and on the authorize
-callback. **Open:** add `ADAPTER_COMPANY_ID` so a deployment refuses every
-other organization at launch, as a second lock (cheap, fail closed; it must
-not apply to the certification identities, which reach only the records
-routes, not the launch).
+per client, keyed by `companyId`, behind two locks (decided 2026-12-19):
+
+1. **The registration lives in the client's own organization.** Only that
+   organization can install it, it counts against the client's own limit of
+   5, and the client owns the install. XRAY's organization registers none.
+2. **`ADAPTER_COMPANY_ID`.** A deployment refuses a launch from any other
+   organization (`403 ORG_NOT_ALLOWED`) before the Workspace or the builder
+   is asked. It does not apply to the records routes, which certification
+   reads with synthetic organizations; those never reach the builder.
+
+Either lock alone keeps another organization out of the client's builder
+app. The adapter also exports and restores its whole state
+(`handler.exportState()`, `initialState`), refusing state saved by another
+app, so a deployment can keep it in a database.
 
 ## Proposals for the platform team (write up only)
 
@@ -111,14 +118,13 @@ runs a private copy built from it, deployed once per client app, with its own
 small database for the access records and the ledger. The private copy
 consumes the reference's modules unchanged, and a test fails when they differ.
 
-Still open, each a separate call:
+The follow ups, all approved 2026-12-19:
 
-1. Register each client app in the client's organization (recommended: no
-   cap of 5, and the client owns the install) or in XRAY's.
-2. Add `ADAPTER_COMPANY_ID`, so each deployment refuses every organization
-   but its client's at launch, as a second lock behind the install
-   (recommended).
-3. Send the three proposals above to the platform team.
+1. Each client app is registered in the client's organization (Tenancy).
+2. `ADAPTER_COMPANY_ID` is in the adapter, with tests (Tenancy).
+3. The three proposals above went to the platform team as write ups.
+4. XRAY's private copy exists. It takes this repository's files byte for
+   byte, pinned to a commit, and its CI fails on any difference; it adds
+   Postgres for the state, one writer per app, and an operator runbook.
 
-Creating the private repository and the first deployment waits for its own
-go ahead.
+The first deployment for a client waits for its own go ahead.
