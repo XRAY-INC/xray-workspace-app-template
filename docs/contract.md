@@ -28,6 +28,20 @@ Start with server-driven UI unless you need your own page. It works at every
 trust tier, and your content is data, not pixels, so it cannot spoof the
 workspace around it.
 
+### Apps made in AI builders
+
+An app made in an AI builder is a full-page embed, by one of two paths. The
+deciding question is whether the builder gives you code.
+
+| Builder gives you code (Lovable, Replit) | Builder does not (Base44, Zite) |
+| ---------------------------------------- | -------------------------------- |
+| **Direct path.** The app speaks the embed handshake itself, with three files from `embedded-team-app` added unchanged, and registers like any other app. Guide: [`DIRECT-PATH.md`](../examples/builder-adapter/DIRECT-PATH.md). | **Builder Adapter.** A small registered app verifies the member, then signs them into the builder's hosted app through a connector and frames it. Reference: [`examples/builder-adapter`](../examples/builder-adapter). |
+| The token stays in memory and travels as a header, so blocked third party cookies cannot sign anyone out. | The builder app keeps its own session cookie inside a third party frame. Unless that cookie is `Partitioned`, a member with third party cookies blocked (Safari's default) looks signed out. Test each builder in Safari first. |
+
+Either way the app is held to everything on this page, certification
+included. The adapter certifies with one record per member: who has access to
+the builder app, and when they last opened it.
+
 ## Lifecycle and trust
 
 ```text
