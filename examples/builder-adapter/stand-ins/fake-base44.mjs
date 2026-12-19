@@ -87,6 +87,30 @@ export function createFakeBase44({ apiKey, workspaceId, appId, publicOrigin, coo
       // when the browser refuses to keep the session cookie.
       return res.end(`fetch("/app/whoami").then(r => r.text()).then(t => { document.getElementById("later").textContent = t; document.title = t; });`);
     }
+    // ── the cookie probe (test only) ─────────────────────────────────────
+    // Sets an ordinary third party cookie, then asks for it back on a second
+    // request. The browser test runs this BEFORE each scenario so that a
+    // "cookies blocked" case cannot pass because blocking silently did not
+    // take effect (it once did not: see browser.test.mjs).
+    if (url.pathname === "/probe/set") {
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": appCsp(),
+        "set-cookie": "b44probe=1; Path=/; Secure; SameSite=None",
+        "cache-control": "no-store",
+      });
+      return res.end(`<!doctype html><html><head><meta charset="utf-8"><title>probe</title>
+<script type="module" src="/probe/check.mjs"></script></head><body><p id="probe">checking…</p></body></html>`);
+    }
+    if (url.pathname === "/probe/check.mjs") {
+      res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
+      return res.end(`fetch("/probe/read").then(r => r.text()).then(t => { document.getElementById("probe").textContent = t; });`);
+    }
+    if (url.pathname === "/probe/read") {
+      const sent = /(?:^|;\s*)b44probe=1(?:;|$)/.test(req.headers.cookie ?? "");
+      res.writeHead(200, { "content-type": "text/plain", "cache-control": "no-store" });
+      return res.end(sent ? "cookie:kept" : "cookie:dropped");
+    }
     if (url.pathname === "/app/whoami") {
       calls.whoami = (calls.whoami ?? 0) + 1;
       const email = cookieFrom(req);
