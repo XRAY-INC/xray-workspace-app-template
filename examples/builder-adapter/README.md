@@ -230,8 +230,8 @@ fails). Each check below is one test of that name.
 | `org_offboard_denied` | `org_offboard_denied: an uninstall notice with no credentials, or the key but no signature, …` |
 | `embed_v2_manifest` | not run: the adapter declares no embed protocol v2 |
 
-The table was checked against the harness in `THE-WORKSPACE-PRODUCT`
-(`src/lib/platform/certification.ts` at `5e40bcd`). Removing the first-read
+The table was checked against the certification harness in the Workspace
+platform. Removing the first-read
 provisioning makes `resource_list` and seven other tests fail; removing the
 hint check makes `hint_not_authoritative` fail.
 
@@ -349,7 +349,7 @@ Record answers here as they arrive.
 | Base44: live API host, role names, which of the two documented rate limits applies, cookie type, session length | Live test with an XRAY Base44 account | |
 | Base44: is `/embed-tokens` really gone (the rename is from a changelog summary)? | Live test | |
 | Base44: will it add a remove user or change role endpoint? | Base44 | |
-| Should the adapter refuse every `companyId` but its client's, as well as relying on the install? | Tom (ADR 0001) | Yes: `ADAPTER_COMPANY_ID`, 2026-12-19 |
+| Should the adapter refuse every `companyId` but its client's, as well as relying on the install? | XRAY (ADR 0001) | Yes: `ADAPTER_COMPANY_ID`, 2026-12-19 |
 | Zite: app SSO protocols, custom provider support, terms for agency hosting | Zite sales | |
 | Lovable: can a published app set `frame-ancestors`, and does it keep the handshake files intact on edits? | Live test (XRAY has a Lovable account) | |
 | Replit: default framing behaviour of deployments | Live test | |
