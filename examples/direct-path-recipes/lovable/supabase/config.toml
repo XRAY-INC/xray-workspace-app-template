@@ -1,0 +1,8 @@
+# Merge these lines into your project's supabase/config.toml.
+#
+# The Workspace does not send a Supabase JWT: it sends its own service key and
+# identity token, which the function verifies itself. With the default
+# (verify_jwt = true) Supabase would refuse every Workspace call before the
+# function runs.
+[functions.workspace]
+verify_jwt = false

@@ -1,0 +1,18 @@
+{
+  "name": "order-tracker-replit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "An app made in Replit, inside XRAY Workspace on the direct path.",
+  "type": "module",
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "scripts": {
+    "start": "node main.mjs",
+    "check:bundle": "node scripts/check-client-bundle.mjs public"
+  },
+  "dependencies": {
+    "pg": "^8.13.0",
+    "zod": "^4.4.3"
+  }
+}

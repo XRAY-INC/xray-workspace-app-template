@@ -1,0 +1,17 @@
+# Replit run and deployment settings for the Order tracker.
+# Secrets (Tools, Secrets): WORKSPACE_SLUG, WORKSPACE_ORIGIN, WORKSPACE_API_KEY,
+# WORKSPACE_EMBED_KEY, and WORKSPACE_EMBED_KEY_NEXT only while the embed key
+# rotates. DATABASE_URL comes from Replit's PostgreSQL database.
+modules = ["nodejs-20", "postgresql-16"]
+run = "npm start"
+
+[deployment]
+# Autoscale or Reserved VM: the server sets the frame headers itself.
+# A Static deployment cannot run the server, so it cannot serve /api/*.
+deploymentTarget = "autoscale"
+build = ["npm", "install"]
+run = ["npm", "start"]
+
+[[ports]]
+localPort = 3000
+externalPort = 80

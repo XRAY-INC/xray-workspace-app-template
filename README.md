@@ -29,7 +29,10 @@ None needs a framework or a build step: plain Node.js, `node:test`, and Zod.
 **Apps made in AI builders.** If the builder gives you code (Lovable,
 Replit, and likely Bolt, v0, FlutterFlow and WeWeb), the app speaks the
 handshake itself: follow
-[`DIRECT-PATH.md`](./examples/builder-adapter/DIRECT-PATH.md). If it does not
+[`DIRECT-PATH.md`](./examples/builder-adapter/DIRECT-PATH.md), with complete,
+tested recipes for [Lovable](./examples/direct-path-recipes/lovable/README.md)
+and [Replit](./examples/direct-path-recipes/replit/README.md) in
+[`examples/direct-path-recipes`](./examples/direct-path-recipes). If it does not
 (Base44), the [Builder Adapter](./examples/builder-adapter) signs the member
 into the builder's hosted app for you. Airtable and Zapier Interfaces and
 Notion pages cannot take a Workspace identity at all: they embed as content

@@ -1,0 +1,5 @@
+# Cloudflare Pages: copy into the folder Pages publishes (Vite: public/, so it lands in dist/).
+# Do NOT add X-Frame-Options: it would override frame-ancestors with DENY.
+/*
+  Content-Security-Policy: frame-ancestors https://workspace.xray.tech
+  X-Content-Type-Options: nosniff

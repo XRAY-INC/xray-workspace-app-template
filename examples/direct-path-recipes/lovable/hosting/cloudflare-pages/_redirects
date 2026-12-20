@@ -1,0 +1,4 @@
+# Cloudflare Pages: copy into public/ beside _headers.
+# The single page app's own routes. /api/* is NOT here: Pages redirects
+# cannot proxy to another host, so functions/api/[[path]].js does that.
+/*  /index.html  200

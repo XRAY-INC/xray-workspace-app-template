@@ -1,0 +1,8 @@
+# Netlify: copy into public/ beside _headers.
+# Line 1 puts the edge function at /api/* on THIS origin, which is where the
+# Workspace calls /api/v1/* and the page calls /api/app/*. Status 200 is a
+# rewrite (proxy), not a redirect: the contract routes must never redirect.
+# Replace YOUR-PROJECT-REF with your Supabase project's reference.
+/api/*  https://YOUR-PROJECT-REF.supabase.co/functions/v1/workspace/api/:splat  200
+# Line 2: the single page app's own routes.
+/*      /index.html  200
