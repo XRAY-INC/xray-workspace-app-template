@@ -156,14 +156,24 @@ export function ackPath(slug, offboardingId) {
  * @param {typeof fetch} [options.fetchImpl]
  * @param {number} [options.graceMs]          wait before deleting (default 7 days)
  * @param {(level: string, event: string, fields?: object) => void} [options.log]
+ * @param {Array<object>} [options.initialState]  what `exportState()` returned, to carry the
+ *   queue across a restart. Checked whole: a malformed entry throws, so a service never
+ *   starts with a queue it cannot trust.
  */
 export function createOffboarding(options) {
   const now = options.now ?? (() => Date.now());
   const fetchImpl = options.fetchImpl ?? fetch;
   const log = options.log ?? (() => {});
   const graceMs = Math.min(Math.max(options.graceMs ?? DEFAULT_DELETE_GRACE_MS, 0), MAX_DELETE_GRACE_MS);
-  /** offboardingId → record. A real service persists this. */
+  /** offboardingId → record. A real service persists this (exportState / initialState). */
   const records = new Map();
+  for (const entry of options.initialState ?? []) {
+    const restored = restoreOffboardingEntry(entry);
+    if (!restored) throw new Error("offboarding: initialState holds an entry that is not an offboarding record");
+    if (records.has(restored.offboardingId)) throw new Error("offboarding: initialState repeats an offboardingId");
+    const { offboardingId, ...record } = restored;
+    records.set(offboardingId, record);
+  }
 
   /**
    * Record a verified notice. Always quick: the workspace waits 10 s at most,
@@ -282,7 +292,28 @@ export function createOffboarding(options) {
     runDue,
     /** For tests and an ops page: a copy, never the live records. */
     snapshot: () => new Map([...records].map(([id, record]) => [id, { ...record }])),
+    /** The whole queue as plain JSON, for a database; `initialState` takes it back. */
+    exportState: () => [...records].map(([offboardingId, record]) => ({ offboardingId, ...record })),
   };
+}
+
+const OFFBOARDING_STATES = new Set(["queued", "deleted", "acknowledged", "cancelled", "cancelled_after_delete", "ack_rejected"]);
+const OFFBOARDING_NUMBERS = ["receivedAt", "deadlineMs", "dueAt", "ackAttempts", "nextAckAt", "deletedAt"];
+
+/** One exported queue entry, checked field by field; null if anything is off. */
+function restoreOffboardingEntry(entry) {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return null;
+  const allowed = new Set(["offboardingId", "orgId", "state", "note", "cancelledAt", ...OFFBOARDING_NUMBERS]);
+  if (Object.keys(entry).some((key) => !allowed.has(key))) return null;
+  if (typeof entry.offboardingId !== "string" || entry.offboardingId.length < 1 || entry.offboardingId.length > 128) return null;
+  if (!isId(entry.orgId) || !OFFBOARDING_STATES.has(entry.state)) return null;
+  for (const key of OFFBOARDING_NUMBERS) {
+    if (entry[key] !== undefined && !Number.isFinite(entry[key])) return null;
+  }
+  if (entry.note !== undefined && (typeof entry.note !== "string" || entry.note.length > 2_000)) return null;
+  if (entry.cancelledAt !== undefined && typeof entry.cancelledAt !== "string") return null;
+  if (entry.state === "queued" && !(Number.isFinite(entry.dueAt) && Number.isFinite(entry.deadlineMs))) return null;
+  return { ...entry };
 }
 
 // ── org export ──────────────────────────────────────────────────────────────
