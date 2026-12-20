@@ -1,0 +1,6 @@
+# Netlify: copy into the folder Netlify publishes (Vite: public/, so it lands in dist/).
+# Replace the origin only if XRAY gave you a different Workspace origin.
+# Do NOT add X-Frame-Options: it would override frame-ancestors with DENY.
+/*
+  Content-Security-Policy: frame-ancestors https://workspace.xray.tech
+  X-Content-Type-Options: nosniff

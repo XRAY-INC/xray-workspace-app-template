@@ -19,6 +19,13 @@ Workspace frame ──postMessage: identity token──▶ the app's page (keeps
 This page is everything you need. You do not have to read anything else to
 finish, though the links explain why each rule exists.
 
+**Complete, tested recipes** for two builders live in
+[`../direct-path-recipes/`](../direct-path-recipes): a
+[Lovable app with a Supabase edge function](../direct-path-recipes/lovable/README.md)
+and a [Replit Node app](../direct-path-recipes/replit/README.md), with a
+runbook template, a browser matrix template and a partner certification
+checklist.
+
 ---
 
 ## 1. Copy the kit, and never edit it
@@ -126,6 +133,7 @@ Content-Security-Policy: frame-ancestors https://workspace.xray.tech
 | **Replit**, static deployment | In `.replit`, add a response header (republish to apply). Replit reserves some headers; `Content-Security-Policy` is not one of them. | Documented |
 | **Replit**, autoscale or reserved VM | The app's own server sets the header on the page's response, like `embedded-team-app/server.mjs` does on `/embed`. | Standard |
 | **Lovable** | **Unknown. Open question.** Lovable does not document how a published app sets response headers, nor whether it sends `X-Frame-Options` by default. Test it on the first pilot before promising anything. | Not documented |
+| **Lovable**, built app on another host | Netlify `_headers`, `vercel.json` or Cloudflare Pages `_headers`, with a rewrite of `/api/*` to the edge function: [`../direct-path-recipes/lovable/hosting/`](../direct-path-recipes/lovable/hosting). | Copyable files, not run live |
 
 ```toml
 # .replit, static deployments
@@ -242,7 +250,7 @@ edit). See [`docs/contract.md`](../../docs/contract.md). Then:
 | --- | --- |
 | Can a published Lovable app set `frame-ancestors`, and does it send `X-Frame-Options` by default? | Live test (XRAY has a Lovable account) |
 | Does Lovable keep the kit byte for byte across later AI edits? | Live test: republish after an unrelated change and diff them |
-| Lovable's backend runs on Supabase edge functions (Deno). Do `node:crypto` and `zod` import cleanly there? | Live test |
+| Lovable's backend runs on Supabase edge functions (Deno). Do `node:crypto` and `zod` import cleanly there? | Under the Deno CLI, yes: [`direct-path-recipes/deno/`](../direct-path-recipes/deno/edge-function.test.mjs) runs the unchanged kit against the contract vectors. Supabase's own edge runtime: live test |
 | What do Replit autoscale deployments frame by default? | Live test |
 | Bolt, v0, FlutterFlow and WeWeb: where does exported server code run, and can it set `frame-ancestors`? | Live test per builder (see the kit's README) |
 | Google Apps Script: does a script page reach the Workspace frame as `window.parent` through HtmlService's own frames? | Live test. If yes, this path; if not, an adapter launch token |
