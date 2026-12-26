@@ -11,6 +11,10 @@ someone is revoked.
 
 Copy the boundaries. Replace the storage.
 
+**Using a coding agent?** Open this repository in Claude Code, Codex, Cursor or
+similar and describe your app. [`AGENTS.md`](./AGENTS.md) tells the agent which
+example to start from, the rules to keep, and what only you can do.
+
 | App                                                   | Shape                                                                         | Start here if…                              |
 | ----------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------- |
 | [`examples/sdui-todo`](./examples/sdui-todo)               | **Server-driven UI.** You return block JSON; the workspace renders it.        | you want the default, fastest path          |
