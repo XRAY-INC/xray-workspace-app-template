@@ -297,6 +297,35 @@ describe("renewal: ask again before expiry, bounded", () => {
     assert.equal(fetchImpl.calls.length, 1);
   });
 
+  test("five calls refused at once ask for one new token, and all five are retried with it", async () => {
+    const win = fakeFrame();
+    const { s, fetchImpl } = session(win);
+    s.start();
+    const old = token();
+    tokenMessage(win, old);
+    fetchImpl.answer = (path, init) =>
+      init.headers.authorization === `Bearer ${old}`
+        ? new Response(JSON.stringify({ error: { code: "TOKEN_EXPIRED", message: "expired" } }), { status: 401 })
+        : new Response(JSON.stringify({ data: { ok: true } }), { status: 200 });
+    const pending = Promise.all(Array.from({ length: 5 }, () => s.api("/api/app/orders")));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(s.state, "renewing", "a page that loads five things at once lost its session");
+    assert.equal(win.parent.sent.length, 2, "asked once at the start and once to renew");
+    tokenMessage(win, token());
+    assert.deepEqual((await pending).map((r) => r.status), [200, 200, 200, 200, 200]);
+  });
+
+  test("start, stop, start (React's StrictMode) signs in", async () => {
+    const win = fakeFrame();
+    const { s } = session(win);
+    s.start();
+    s.stop();
+    s.start();
+    tokenMessage(win, token());
+    assert.equal(s.state, "signed_in");
+    assert.equal((await s.api("/api/app/orders")).status, 200);
+  });
+
   test("stop() forgets the token and stops listening", async () => {
     const win = fakeFrame();
     const { s } = session(win);

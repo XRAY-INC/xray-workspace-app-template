@@ -328,10 +328,15 @@ and **no** `X-Frame-Options` (it overrides `frame-ancestors` with `DENY`).
 | --- | --- | --- |
 | Netlify | [`hosting/netlify/_headers`](./hosting/netlify/_headers), [`_redirects`](./hosting/netlify/_redirects) | in `public/`, so Vite copies them into `dist/` |
 | Vercel | [`hosting/vercel/vercel.json`](./hosting/vercel/vercel.json) | the project root |
-| Cloudflare Pages | [`hosting/cloudflare-pages/_headers`](./hosting/cloudflare-pages/_headers), [`_redirects`](./hosting/cloudflare-pages/_redirects) in `public/`; [`functions/api/[[path]].js`](./hosting/cloudflare-pages/functions/api/[[path]].js) in the project root; the environment variable `SUPABASE_FUNCTIONS_ORIGIN=https://<ref>.supabase.co` | as listed |
+| Cloudflare Pages | [`hosting/cloudflare-pages/_headers`](./hosting/cloudflare-pages/_headers) in `public/`; [`functions/api/[[path]].js`](./hosting/cloudflare-pages/functions/api/[[path]].js) in the project root; the environment variable `SUPABASE_FUNCTIONS_ORIGIN=https://<ref>.supabase.co` | as listed |
 | Lovable hosting | **Unverified.** Unknown whether it can set headers or rewrites. | test on staging first |
 
 Replace `YOUR-PROJECT-REF` with your Supabase project ref.
+
+On Cloudflare Pages, add no `_redirects` file and no top level `404.html`.
+Pages already serves `index.html` for the app's own routes, and it follows a
+redirect rule even when a file matches, so a `/*` rule would answer the page's
+scripts with HTML.
 
 Unverified, and worth checking on the first staging app: that each host's
 rewrite forwards `Authorization`, `X-Workspace-Api-Key` and

@@ -10,11 +10,12 @@
  * the static page, and the store.
  */
 import assert from "node:assert/strict";
+import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 
 import { createPgOrderStore } from "./replit/pg-store.mjs";
-import { createOrderTrackerServer, frameHeaders, workspaceRoutes } from "./replit/server.mjs";
+import { createOrderTrackerServer, frameHeaders, staticFiles, workspaceRoutes } from "./replit/server.mjs";
 import { buildManifest, readWorkspaceConfig, starterRecordId } from "./replit/workspace-routes.mjs";
 import {
   API_KEY,
@@ -166,6 +167,25 @@ describe("the Workspace routes, through the Node adapter", () => {
       body: JSON.stringify({ title: "x".repeat(70 * 1024) }),
     });
     assert.equal(res.status, 413);
+  });
+
+  test("a path like // is a path, not a host", async () => {
+    const answer = await new Promise((resolve, reject) => {
+      let text = "";
+      const socket = connect(server.address().port, "127.0.0.1", () => socket.write("GET // HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"));
+      socket.on("data", (chunk) => (text += chunk)).on("end", () => resolve(text)).on("error", reject);
+    });
+    assert.match(answer, /^HTTP\/1\.1 200 /);
+  });
+
+  test("a failure goes to next(): Express 4 ignores a rejected promise, and Node then stops the server", async () => {
+    const failure = new Error("the client went away");
+    const req = { url: "/api/app/orders", method: "POST", headers: {}, [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(failure) }) };
+    let passed;
+    await workspaceRoutes(async () => assert.fail("not called"))(req, {}, (error) => (passed = error));
+    assert.equal(passed, failure);
+    await staticFiles("/no/such/folder")({ url: "/", method: "GET", headers: {} }, {}, (error) => (passed = error));
+    assert.equal(passed.code, "ENOENT");
   });
 
   test("the adapter passes anything outside /api/ to the next middleware", async () => {

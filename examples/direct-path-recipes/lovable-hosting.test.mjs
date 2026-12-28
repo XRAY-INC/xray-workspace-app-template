@@ -167,11 +167,8 @@ describe("the hosting files", () => {
     assert.ok(rules.every((rule) => rule[2] === "200"), "every rule is a rewrite, never a 3xx");
   });
 
-  test("Cloudflare's _redirects only serves the app's routes; /api/* goes through the Pages Function", () => {
-    const rules = read("./lovable/hosting/cloudflare-pages/_redirects")
-      .split("\n")
-      .filter((line) => line.trim() && !line.trim().startsWith("#"));
-    assert.deepEqual(rules.map((line) => line.trim().split(/\s+/)), [["/*", "/index.html", "200"]]);
+  test("Cloudflare has no _redirects: Pages follows a rule even when a file matches, so /* would replace the page's scripts", () => {
+    assert.throws(() => read("./lovable/hosting/cloudflare-pages/_redirects"), { code: "ENOENT" });
   });
 });
 

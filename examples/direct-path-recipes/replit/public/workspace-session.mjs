@@ -183,8 +183,15 @@ export function createWorkspaceSession(options) {
   }
 
   return Object.freeze({
-    /** Listen, then announce. Outside a frame there is no Workspace to ask. */
+    /**
+     * Listen, then announce. Outside a frame there is no Workspace to ask.
+     * Starting again after `stop()` works: React's StrictMode does exactly that.
+     */
     start() {
+      if (state === "ended") {
+        attempts = 0;
+        setState("starting");
+      }
       if (!win.parent || win.parent === win) {
         setState("not_framed");
         settleWaiters();
@@ -223,9 +230,12 @@ export function createWorkspaceSession(options) {
       if (!bearer) throw new Error("workspace session: not signed in; re-open this app from the workspace");
       const response = await send(path, init, bearer);
       if (!(await expired(response))) return response;
-      refused = bearer;
-      if (token === bearer) token = null;
-      renew();
+      // Several calls can fail on the same token at once: only the first asks for a new one.
+      if (token === bearer) {
+        refused = bearer;
+        token = null;
+        renew();
+      }
       const fresh = await current();
       if (!fresh) return response;
       return send(path, init, fresh);

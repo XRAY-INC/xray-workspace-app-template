@@ -21,6 +21,9 @@ const config = readWorkspaceConfig((name) => process.env[name], {
 
 if (!process.env.DATABASE_URL) throw new Error("Order tracker: DATABASE_URL is required (add a PostgreSQL database in Replit)");
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 5 });
+// The database closes idle connections (Replit's does when it sleeps). The pool
+// replaces them, but with no listener here Node would stop the server.
+pool.on("error", () => console.log(JSON.stringify({ app: "order-tracker", type: "database_connection_lost" })));
 await pool.query(await readFile(new URL("./schema.sql", import.meta.url), "utf8"));
 
 const server = createOrderTrackerServer({

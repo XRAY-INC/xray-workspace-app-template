@@ -35,6 +35,21 @@ function exactHttpsOrigin(value) {
   }
 }
 
+/** The request's path and query. Built from the text, so a path like `//` is a path and never a host. */
+function requestUrl(req) {
+  const target = req.originalUrl ?? req.url ?? "/";
+  return target.startsWith("/") ? new URL(`http://app.invalid${target}`) : new URL(target, "http://app.invalid");
+}
+
+/** Pass a failure to `next`. Express 4 ignores a rejected promise, and Node then stops the server. */
+const guarded = (step) => async (req, res, next) => {
+  try {
+    await step(req, res, next);
+  } catch (error) {
+    next(error);
+  }
+};
+
 /**
  * Let the Workspace, and only the Workspace, frame every page. `X-Frame-Options`
  * would override `frame-ancestors` with DENY, so it is removed even if
@@ -56,8 +71,8 @@ export function frameHeaders(workspaceOrigin) {
  * the Host header: the handler only reads the path and the query.
  */
 export function workspaceRoutes(handler) {
-  return async function handleWorkspace(req, res, next) {
-    const url = new URL(req.originalUrl ?? req.url ?? "/", "http://app.invalid");
+  return guarded(async function handleWorkspace(req, res, next) {
+    const url = requestUrl(req);
     if (!url.pathname.startsWith("/api/")) return next();
     const chunks = [];
     let size = 0;
@@ -85,7 +100,7 @@ export function workspaceRoutes(handler) {
     res.statusCode = response.status;
     response.headers.forEach((value, name) => res.setHeader(name, value));
     res.end(Buffer.from(await response.arrayBuffer()));
-  };
+  });
 }
 
 const TYPES = Object.freeze({
@@ -106,9 +121,9 @@ const TYPES = Object.freeze({
  */
 export function staticFiles(publicDir) {
   const root = normalize(publicDir) + sep;
-  return async function serveStatic(req, res, next) {
+  return guarded(async function serveStatic(req, res, next) {
     if (req.method !== "GET" && req.method !== "HEAD") return next();
-    const url = new URL(req.originalUrl ?? req.url ?? "/", "http://app.invalid");
+    const url = requestUrl(req);
     let pathname;
     try {
       pathname = decodeURIComponent(url.pathname);
@@ -121,14 +136,15 @@ export function staticFiles(publicDir) {
     if (info?.isFile()) {
       res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", "cache-control": "no-cache" });
       if (req.method === "HEAD") return res.end();
-      return createReadStream(file).pipe(res);
+      createReadStream(file).on("error", () => res.destroy()).pipe(res);
+      return;
     }
     if (extname(pathname) !== "") return next();
     const theme = themeFromSearch(url.search);
     const html = (await readFile(join(root, "index.html"), "utf8")).replace("<html lang=\"en\">", theme ? `<html lang="en" data-theme="${theme}">` : "<html lang=\"en\">");
     res.writeHead(200, { "content-type": TYPES[".html"], "cache-control": "no-cache" });
     res.end(req.method === "HEAD" ? undefined : html);
-  };
+  });
 }
 
 /** Run Express style middleware in order on plain node:http. */
@@ -137,6 +153,7 @@ function chain(...steps) {
     let index = 0;
     const next = (error) => {
       if (error) {
+        if (res.headersSent) return res.destroy();
         res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
         return res.end(JSON.stringify({ error: { code: "INTERNAL", message: "Something went wrong." } }));
       }
@@ -145,7 +162,7 @@ function chain(...steps) {
         res.writeHead(404, { "content-type": "application/json; charset=utf-8" });
         return res.end(JSON.stringify({ error: { code: "NOT_FOUND", message: "Not found." } }));
       }
-      Promise.resolve(step(req, res, next)).catch(next);
+      step(req, res, next);
     };
     next();
   };
