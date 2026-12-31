@@ -66,6 +66,7 @@ export function controllableClock(startMs) {
 export const EMBED_KEY = "example-embed-key-for-tests-not-a-secret";
 export const PREVIOUS_EMBED_KEY = "example-previous-embed-key-for-tests-only";
 export const SERVICE_API_KEY = "example-service-api-key-for-tests-only-x";
+export const SIGNING_KEY = "example-registry-signing-key-for-tests-only";
 export const SLUG = "teamapp";
 export const WORKSPACE_ORIGIN = "https://workspace.xray.tech";
 export const COMPANY_A = "org-0000aaaa1111bbbb";
@@ -79,6 +80,7 @@ export const TEST_ENV = Object.freeze({
   TEAMAPP_EMBED_KEY: EMBED_KEY,
   TEAMAPP_WORKSPACE_ORIGIN: WORKSPACE_ORIGIN,
   TEAMAPP_WORKSPACE_API_KEY: SERVICE_API_KEY,
+  TEAMAPP_SIGNING_KEY: SIGNING_KEY,
   TEAMAPP_AUTHORIZE_TIMEOUT_MS: "500",
 });
 
@@ -174,6 +176,7 @@ export async function startApp(options = {}) {
     authorize: options.authorize ?? stubAuthorize(),
     now: options.now ?? (() => NOW_MS),
     store: options.store,
+    fetchImpl: options.fetchImpl,
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${server.address().port}`;

@@ -10,7 +10,7 @@ server-driven UI. Read this one for identity across a frame boundary.
 
 ```bash
 cp examples/embedded-team-app/.env.example examples/embedded-team-app/.env
-# fill in the four keys, then (from the repository root):
+# fill in the five keys, then (from the repository root):
 npm run start:embedded
 ```
 
@@ -115,6 +115,32 @@ painting the workspace's cream under a dark OS, and `contract.test.mjs`
 feeds the theme messages the workspace's real stylesheet produces through
 `acceptThemeMessage`. The contract is in
 [`docs/contract.md`](../../docs/contract.md#theme-handoff-v1).
+
+#### Deep links: the workspace URL follows your page
+
+`reportPage` (`public/app.mjs`) posts `navigateMessage(location.pathname,
+location.search)` — `{"type":"xray:embed:navigate","path":"/embed?note=n1"}` —
+to the workspace origin, and the workspace writes that path into its own
+address bar as `/svc/<slug>?at=<path>`. This app has one page, so it reports
+once; an app with a router calls it after every route change. The path is
+your path and query only, without the workspace's `theme`, and never a token.
+The contract is in
+[`docs/contract.md`](../../docs/contract.md#deep-links-the-workspace-url-follows-your-page).
+
+#### Embed protocol v2: the workspace's loader, settings and toasts
+
+The manifest declares `capabilities.embed.protocol { version: 2, features:
+["cover", "appearance", "toasts"] }` and the first `ready` announces the same
+list (`announceMessage`). The workspace answers `xray:embed:protocol` with
+what it granted, before its theme; `app.mjs` uses only that. Once the first
+screen is drawn (signed in, or the reason it is not) it posts
+`paintedMessage()` once, which lifts the workspace's loader. Appearance
+arrives on the frame URL and then as `xray:embed:appearance`, and is applied
+as `data-font`/`data-contrast`/`data-tint`/`data-motion` on `<html>`. Adding
+or removing a note confirms with the workspace's toast (`toastMessage`), or
+the page's own status line when toasts were not granted. A v1 workspace never
+answers `protocol`, and the page behaves exactly as before. The contract is
+in [`docs/contract.md`](../../docs/contract.md#embed-protocol-v2-opt-in).
 
 ### 2. Identity-token verification — [`identity-token.mjs`](./identity-token.mjs)
 
@@ -493,6 +519,11 @@ rendered with `textContent`, never `innerHTML`.
 | `GET`    | `/api/v1/health`, `/api/v1/ready` | public                                                      |                                                                                     |
 | `GET`    | `/api/v1/manifest`                | public                                                      | the registered-service manifest                                                     |
 | `GET`    | `/api/v1/resources`, `/…/{id}`    | service key **and** signed token                            | the real, owner-scoped handlers; also what certification probes. Read-only, offline |
+| `GET`    | `/api/v1/search?q=&limit=`        | service key **and** signed token                            | ⌘K search over your own notes; the same rows as the resources                       |
+| `GET`    | `/api/v1/search/items/{id}`       | service key **and** signed token                            | one of your own search results by id (pinned results); not yours is a 404           |
+| `POST`   | `/api/v1/subject/merge`           | service key **and** signed token of scope `merge`           | folds one person's notes into the survivor's, inside the token's tenant; idempotent |
+| `POST`   | `/api/v1/org/export`              | service key **and** signed token of scope `org-export`      | every note of the token's organization, paged; another organization is a 403      |
+| `POST`   | `/api/v1/org/offboard`            | service key **and** `X-XR-Signature` (registry signing key) | an uninstall (or its cancellation): queued, deleted after a grace period, then acked |
 | `GET`    | `/api/v1/pages`, `/…/{id}`        | service key                                                 | carries no user data — a service credential is not a person                         |
 | `GET`    | `/embed`, `/embed/*`              | public                                                      | the framed page and its own assets                                                  |
 | `POST`   | `/app/session`                    | bearer + **callback**                                       | who am I, what role, when does this end                                             |
@@ -500,6 +531,12 @@ rendered with `textContent`, never `innerHTML`.
 | `POST`   | `/app/notes`                      | bearer + write/embed scope + **callback**                   | `Idempotency-Key` required                                                          |
 | `GET`    | `/app/org-notes`                  | bearer + **callback** + `OWNER`/`ADMIN`                     | everyone's notes in your organisation                                               |
 | `DELETE` | `/app/org-notes/{id}`             | bearer + write/embed scope + **callback** + `OWNER`/`ADMIN` | the admin-only organisation operation                                               |
+
+Export and offboarding are on by default (manifest `orgExport`, `orgOffboard`);
+the logic is in [`privacy.mjs`](./privacy.mjs), dependency-free so you can copy
+it, and the contract is in [`docs/contract.md`](../../docs/contract.md#privacy-export-and-offboarding-on-by-default).
+A token of scope `org-export` is refused on every other route. The offboarding
+queue lives in memory here, like the notes: **persist it** in a real service.
 
 Cross-tenant reads and writes return **404, not 403** — a foreign id is
 indistinguishable from one that never existed, so existence does not leak.

@@ -7,9 +7,22 @@ so the bar is "safe to copy", and every rule is held by a test.
 
 ```bash
 npm install
-npx playwright install chromium   # once, for the browser test
+npx playwright install chromium   # once, for the browser tests
 npm run check                     # typecheck, unit, security, contract and browser tests
 ```
+
+The Builder Adapter's browser test (`npm run test:adapter:browser`, part of
+`npm run check`) needs **full Chromium**, installed with
+`npx playwright install chromium`, not the headless shell
+(`--only-shell`): the shell ignores the browser's "Block third-party cookies"
+setting, which the blocked cookie cases depend on. The test runs a cookie
+probe first and fails loudly if blocking did not take effect. It also needs
+`openssl` for a throwaway certificate. If your Playwright version and your
+installed Chromium differ, point `PLAYWRIGHT_CHROMIUM_EXECUTABLE` at a full
+Chromium build.
+
+The WebKit run (`npm run test:adapter:browser:webkit`, after
+`npx playwright install webkit`) is not part of `check`; CI runs it.
 
 Node.js 20.9 or later; CI runs Node 20, 22 and 24.
 

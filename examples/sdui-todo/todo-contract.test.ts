@@ -7,11 +7,14 @@
  *  1. TENANCY: the repository takes `email` on every write and must actually
  *     use it. The interesting case is the write addressed by id, where scoping
  *     is a deliberate check rather than a property of the query.
- *  2. PARITY: the sample's `DeepLink` and `SafeMarkdown` must agree with what
- *     XRAY Workspace enforces. A sample that is more permissive than the
- *     renderer teaches a service to emit documents the workspace will refuse.
- *     The Workspace's verdicts are recorded in `contract/workspace-v1.json`,
- *     generated from its real schemas.
+ *  2. PARITY: the sample's `PageDocument` — its tokens, its buttons, its block
+ *     types, `DeepLink` and `SafeMarkdown` — must agree with what XRAY
+ *     Workspace enforces. A sample that is more permissive than the workspace
+ *     teaches a service to emit documents the workspace will refuse; this one
+ *     did (a `slate` card accent, `complete:t3` action ids, chart and tabs
+ *     blocks), and a partner found out in production. The Workspace's
+ *     verdicts are recorded in `contract/workspace-v1.json`, generated from
+ *     its real schemas.
  *
  * Run: `npm run test:sdui`
  */
@@ -20,7 +23,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { DeepLink, PageDocument, SafeMarkdown } from "./blocks";
+import {
+  AccentToken,
+  ActionId,
+  DeepLink,
+  FieldType,
+  IconToken,
+  PageDocument,
+  SafeMarkdown,
+  type Block,
+} from "./blocks";
 import {
   seedRepository,
   tasksApiRepository,
@@ -28,7 +40,7 @@ import {
   type TasksClientLike,
   type TasksRow,
 } from "./todo-repository";
-import { contextFrom, runAction, ServiceError } from "./todo-service";
+import { contextFrom, getPage, listPages, runAction, ServiceError } from "./todo-service";
 
 interface MarkdownVector {
   value: string | { repeat: string; length: number };
@@ -41,6 +53,13 @@ const vectors = JSON.parse(
   sdui: {
     deepLinks: Array<{ value: string; valid: boolean }>;
     markdown: { maxLength: number; cases: MarkdownVector[] };
+    blocks: {
+      icons: string[];
+      accents: string[];
+      fieldTypes: string[];
+      actionIdPattern: string;
+      pages: Array<{ name: string; document: unknown; valid: boolean; reason?: string }>;
+    };
   };
 };
 
@@ -53,6 +72,101 @@ const workspaceRefusesMarkdown = (md: string): boolean =>
 
 const ALICE = "alice@example.test";
 const BOB = "bob@example.test";
+
+/* ---------------------------------------------------- blocks and tokens */
+
+test("the sample's token lists are exactly the workspace's", () => {
+  assert.deepEqual([...AccentToken.options], vectors.sdui.blocks.accents);
+  assert.deepEqual([...IconToken.options], vectors.sdui.blocks.icons);
+  assert.deepEqual([...FieldType.options], vectors.sdui.blocks.fieldTypes);
+});
+
+test("the sample's PageDocument gives the workspace's verdict on every published page", () => {
+  assert.ok(vectors.sdui.blocks.pages.length > 0);
+  for (const { name, document, valid, reason } of vectors.sdui.blocks.pages) {
+    const sample = PageDocument.safeParse(document).success;
+    if (reason === "unsafe-media-origin") {
+      // The one verdict the sample cannot share: it does not know your
+      // registered origin. The structure is fine; the workspace checks the host.
+      assert.equal(sample, true, `the media case should parse: ${name}`);
+      continue;
+    }
+    assert.equal(sample, valid, `divergence on "${name}"`);
+  }
+});
+
+test("the sample's action ids follow the workspace's pattern", () => {
+  const pattern = new RegExp(vectors.sdui.blocks.actionIdPattern);
+  for (const id of ["complete--t3", "reopen--t3", "create", "a_b-c"]) {
+    assert.equal(ActionId.safeParse(id).success, pattern.test(id), id);
+  }
+  for (const id of ["complete:t3", "a/b", "a.b", ""]) {
+    assert.equal(ActionId.safeParse(id).success, false, id);
+    assert.equal(pattern.test(id), false, id);
+  }
+});
+
+/** Every page the service serves, including a per-task page reached by a deep link. */
+async function servedPages(): Promise<Array<{ id: string; doc: PageDocument }>> {
+  const ctx = contextFrom(ALICE, { repo: seedRepository(), source: "seed" });
+  const pages = [];
+  for (const ref of listPages()) pages.push({ id: ref.id, doc: await getPage(ref.id, ctx) });
+  const firstTask = (await ctx.repo.list(ALICE))[0]!;
+  pages.push({ id: `todo-${firstTask.id}`, doc: await getPage(`todo-${firstTask.id}`, ctx) });
+  return pages;
+}
+
+function actionIdsIn(block: Block): string[] {
+  switch (block.type) {
+    case "list":
+      return block.items.flatMap((item) => (item.actions ?? []).map((a) => a.id));
+    case "card":
+      return (block.actions ?? []).map((a) => a.id);
+    case "table":
+      return (block.rowActions ?? []).map((a) => a.id);
+    case "form":
+      return [block.submit.id];
+    case "actions":
+      return block.buttons.map((a) => a.id);
+    default:
+      return [];
+  }
+}
+
+test("every page the sample serves uses only what the workspace accepts", async () => {
+  const pattern = new RegExp(vectors.sdui.blocks.actionIdPattern);
+  for (const { id, doc } of await servedPages()) {
+    assert.equal(PageDocument.safeParse(doc).success, true, `page ${id}`);
+    for (const block of doc.blocks) {
+      for (const actionId of actionIdsIn(block)) {
+        assert.match(actionId, pattern, `page ${id}: action ${actionId}`);
+      }
+    }
+  }
+});
+
+test("a list row links to the task's own page, which the service serves", async () => {
+  const today = (await servedPages()).find((page) => page.id === "today")!.doc;
+  const list = today.blocks.find((block) => block.type === "list");
+  assert.ok(list && list.type === "list");
+  const link = list.items[0]!.deepLink!;
+  assert.match(link, /^\/svc\/sduitodo\/todo-/);
+  const ctx = contextFrom(ALICE, { repo: seedRepository(), source: "seed" });
+  const page = await getPage(decodeURIComponent(link.split("/").pop()!), ctx);
+  assert.equal(page.title, list.items[0]!.title);
+});
+
+test("another identity's task page is not found", async () => {
+  const repo = seedRepository();
+  // Seeded rows share ids across identities (each gets its own copy), so use
+  // one only Alice has: a task she created.
+  const aliceTask = await repo.create(ALICE, { title: "Alice only" });
+  assert.equal((await repo.list(BOB)).some((t) => t.id === aliceTask.id), false);
+  await assert.rejects(
+    () => getPage(`todo-${aliceTask.id}`, contextFrom(BOB, { repo, source: "seed" })),
+    (error) => error instanceof ServiceError && error.code === "NOT_FOUND",
+  );
+});
 
 /* ------------------------------------------------------------ deep links */
 
@@ -305,7 +419,7 @@ test("runAction maps an unowned target to NOT_FOUND, never to a leak", async () 
   const ctx = contextFrom(BOB, { repo, source: "seed" });
 
   await assert.rejects(
-    () => runAction(`complete:${created.id}`, {}, ctx),
+    () => runAction(`complete--${created.id}`, {}, ctx),
     (error: unknown) => error instanceof ServiceError && error.code === "NOT_FOUND",
   );
 });
