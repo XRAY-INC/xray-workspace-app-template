@@ -10,13 +10,19 @@
  * certification harness checks it.
  *
  *   node examples/sdui-todo/server.mjs            # http://localhost:4801
- *   PORT=4801 EMBED_KEY=xre_… WORKSPACE_API_KEY=xrk_… SERVICE_SLUG=sduitodo …
+ *   PORT=4801 EMBED_KEY=xre_… WORKSPACE_API_KEY=xrk_… SIGNING_KEY=xrs_… \
+ *     WORKSPACE_ORIGIN=https://workspace.xray.tech SERVICE_SLUG=sduitodo …
  *
  * Contract (docs/contract.md in this repository):
  *   GET  /api/v1/health | /ready | /version | /manifest     — public, no redirects
  *   GET  /api/v1/resources, /api/v1/resources/{id}           — private, certified
  *   GET  /api/v1/pages, /api/v1/pages/{id}                   — private, server-driven UI
  *   POST /api/v1/actions/{actionId}                          — private, Idempotency-Key
+ *   GET  /api/v1/search?q=&limit=                            — private, ⌘K search
+ *   GET  /api/v1/search/items/{id}                           — private, one result by id
+ *   POST /api/v1/subject/merge                               — private, scope `merge`
+ *   POST /api/v1/org/export                                  — private, scope `org-export`
+ *   POST /api/v1/org/offboard                                — signed notice (privacy.mjs)
  *
  * ── Identity: signed, or not served at all
  *
@@ -58,11 +64,32 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 
+import {
+  MAX_NOTICE_BYTES,
+  ORG_EXPORT_PATH,
+  ORG_EXPORT_SCOPE,
+  ORG_OFFBOARD_PATH,
+  createOffboarding,
+  exportPage,
+  parseExportRequest,
+  parseOffboardNotice,
+  verifyNoticeSignature,
+} from "./privacy.mjs";
+
 const PORT = Number(process.env.PORT ?? 4801);
 // Service ids are lowercase letters and digits only (3–32): no hyphen.
 const SLUG = process.env.SERVICE_SLUG ?? "sduitodo";
 const EMBED_KEY = process.env.EMBED_KEY ?? null;
 const WORKSPACE_API_KEY = process.env.WORKSPACE_API_KEY ?? null;
+/**
+ * Your registry signing key (`xrs_…`), and the staged next one during a
+ * rotation. The uninstall notice is signed with it; without it the offboard
+ * route answers 503 (retried) instead of believing an unsigned notice.
+ */
+const SIGNING_KEYS = [process.env.SIGNING_KEY, process.env.SIGNING_KEY_NEXT].filter(Boolean);
+/** Where the offboarding ack goes: the workspace origin, e.g. https://workspace.xray.tech. */
+const WORKSPACE_ORIGIN = process.env.WORKSPACE_ORIGIN ?? null;
+const OFFBOARD_GRACE_HOURS = Number(process.env.OFFBOARD_GRACE_HOURS ?? 168);
 const ISSUER = "workspace.xray.tech";
 const VERSION = "1.0.0";
 const SKEW_SECONDS = 30;
@@ -137,12 +164,12 @@ export function mintTestToken(
  * anyway would also be defensible — refusing is louder, and it is the shape the
  * other reference app uses, so a developer reading either sees one contract.
  */
-function resolveIdentity(req, url, { embedKey, slug }) {
+function resolveIdentity(req, url, { embedKey, slug, nowSeconds }) {
   const token = req.headers["x-workspace-token"];
   if (typeof token !== "string" || token.length === 0) {
     return { error: "no identity token", status: 401, code: "UNAUTHENTICATED" };
   }
-  const verified = verifyWorkspaceToken(token, embedKey, { aud: slug });
+  const verified = verifyWorkspaceToken(token, embedKey, { aud: slug, now: nowSeconds });
   if (!verified.ok) {
     return { error: `token rejected (${verified.reason})`, status: 401, code: "UNAUTHENTICATED" };
   }
@@ -163,7 +190,11 @@ function resolveIdentity(req, url, { embedKey, slug }) {
       code: "IDENTITY_MISMATCH",
     };
   }
-  return { email: verified.email, companyId: verified.claims.companyId ?? null };
+  return {
+    email: verified.email,
+    companyId: verified.claims.companyId ?? null,
+    scope: verified.claims.scope,
+  };
 }
 
 function apiKeyOk(req, apiKey) {
@@ -177,6 +208,52 @@ function apiKeyOk(req, apiKey) {
 // ── data: one to-do list per identity ───────────────────────────────────────
 
 const lists = new Map(); // email → Map<id, todo>
+/**
+ * Which organizations each person has used this app from, from the signed
+ * token's `companyId`. Lists here are per PERSON, so this is how an
+ * organization's data is found for export and offboarding. A service whose
+ * rows carry the organization (see embedded-team-app) does not need it.
+ */
+const orgsOf = new Map(); // email → Set<companyId>
+function noteMembership(email, companyId) {
+  if (!companyId) return;
+  if (!orgsOf.has(email)) orgsOf.set(email, new Set());
+  orgsOf.get(email).add(companyId);
+}
+const membersOf = (companyId) =>
+  [...orgsOf].filter(([, orgs]) => orgs.has(companyId)).map(([email]) => email);
+
+/**
+ * App offboarding: delete what is held for `companyId`. A person who also
+ * uses this app from ANOTHER organization keeps their list (it is theirs, not
+ * this organization's), and the ack says so; everyone else's list goes, with
+ * the idempotency records keyed by them.
+ */
+function deleteOrg(companyId) {
+  let deleted = 0;
+  let kept = 0;
+  for (const email of membersOf(companyId)) {
+    const orgs = orgsOf.get(email);
+    orgs.delete(companyId);
+    if (orgs.size > 0) {
+      kept += 1;
+      continue;
+    }
+    orgsOf.delete(email);
+    for (const id of lists.get(email)?.keys() ?? []) starterIds.delete(id);
+    deleted += lists.get(email)?.size ?? 0;
+    lists.delete(email);
+    for (const key of idempotencySeen.keys()) {
+      if (key.startsWith(`${email}:`)) idempotencySeen.delete(key);
+    }
+  }
+  return {
+    deleted,
+    note: kept > 0 ? `${kept} people also use this app from another organization; their own lists were kept.` : undefined,
+  };
+}
+/** Ids of the seeded starter to-dos: each person has at most one of each. */
+const starterIds = new Set();
 
 /**
  * Seed three to-dos the first time an identity is seen. FIXTURE AFFORDANCE —
@@ -191,6 +268,7 @@ function listFor(email) {
     for (const title of ["Read the manifest contract", "Run certification", "Submit for review"]) {
       const id = randomUUID();
       seeded.set(id, { id, title, done: false, createdAt: new Date().toISOString() });
+      starterIds.add(id);
     }
     lists.set(email, seeded);
   }
@@ -198,6 +276,19 @@ function listFor(email) {
 }
 
 // ── responses ───────────────────────────────────────────────────────────────
+
+/** One to-do as a ⌘K result: the same shape for search and for lookup. */
+function searchResult(slug, todo, score) {
+  return {
+    id: todo.id,
+    service: slug,
+    type: "todo",
+    title: todo.title,
+    snippet: todo.done ? "Done" : "To do",
+    deepLink: `/svc/${slug}/today`,
+    score,
+  };
+}
 
 function send(res, status, body) {
   const json = JSON.stringify(body);
@@ -221,9 +312,24 @@ export const manifest = {
   requiredTier: "free",
   // `search`: every service serves search, so the workspace's ⌘K finds its
   // records. `GET /api/v1/search` below; certification probes it.
-  capabilities: { pages: true, events: false, search: true },
+  // `merge`: every service can fold one person into another when the
+  // workspace links their emails or unifies two accounts.
+  // `POST /api/v1/subject/merge` below; certification probes it.
+  // `orgExport` and `orgOffboard`: ON BY DEFAULT, the two privacy duties every
+  // registry app carries (MICROSERVICE-API-SPEC §6.5.1, §6.5.2). Both need to
+  // know the organization, hence the `companyId` grant below.
+  capabilities: {
+    pages: true,
+    events: false,
+    search: true,
+    // Lookup: one search result again by its id (§6.3.1), beside search.
+    searchLookup: true,
+    merge: true,
+    orgExport: true,
+    orgOffboard: true,
+  },
   requestedGrants: {
-    identity: { companyId: false, tier: false, tools: false },
+    identity: { companyId: true, tier: false, tools: false },
     facts: [],
     events: [],
     embed: false,
@@ -269,6 +375,18 @@ function pageDocument(email) {
   };
 }
 
+/** The body as received, byte for byte, for a signature check. Bounded. */
+async function readRaw(req, limit) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > limit) return null;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 async function readJson(req) {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
@@ -282,8 +400,128 @@ async function readJson(req) {
 
 const idempotencySeen = new Map(); // key → result
 
-export function createApp({ slug = SLUG, embedKey = EMBED_KEY, apiKey = WORKSPACE_API_KEY } = {}) {
-  return http.createServer(async (req, res) => {
+// ── subject merge (MICROSERVICE-API-SPEC §6.6) ──────────────────────────────
+
+const MERGE_REASONS = new Set(["linked_email", "account_unify", "support"]);
+const MAX_MERGE_EMAILS = 11; // a primary and up to 10 linked addresses
+/**
+ * The audit trail and the idempotency record: requestId → the answer given.
+ * A real service keeps it durably; there is no unmerge endpoint, so support
+ * reverses a mistaken merge from it.
+ */
+const merges = new Map();
+/** absorbed email → survivor email. */
+const foldedInto = new Map();
+
+const isEmail = (value) =>
+  typeof value === "string" && value.length <= 320 && /^[^\s@]+@[^\s@]+$/.test(value.trim());
+const isEmailList = (value) =>
+  Array.isArray(value) && value.length <= MAX_MERGE_EMAILS && value.every(isEmail);
+const hasOnly = (value, keys) =>
+  value !== null &&
+  typeof value === "object" &&
+  !Array.isArray(value) &&
+  Object.keys(value).every((key) => keys.includes(key));
+
+/** The §6.6 request shape, strictly: an unknown key is a 400, not ignored. */
+export function parseMergeRequest(body) {
+  if (!hasOnly(body, ["requestId", "from", "to", "reason"])) return null;
+  const { requestId, from, to, reason } = body;
+  if (typeof requestId !== "string" || !requestId.trim() || requestId.trim().length > 64)
+    return null;
+  if (!hasOnly(from, ["emails"]) || !isEmailList(from.emails) || from.emails.length === 0)
+    return null;
+  if (!hasOnly(to, ["email", "emails"]) || !isEmail(to.email) || !isEmailList(to.emails))
+    return null;
+  if (!MERGE_REASONS.has(reason)) return null;
+  const normal = (email) => email.trim().toLowerCase();
+  return {
+    requestId: requestId.trim(),
+    reason,
+    fromEmails: [...new Set(from.emails.map(normal))],
+    toEmail: normal(to.email),
+  };
+}
+
+/**
+ * Fold `fromEmails` into `toEmail`. To-dos are keyed by email alone, so the
+ * whole list moves. The survivor wins collisions: an absorbed starter to-do
+ * the survivor already has is dropped and reported in `conflicts`. Nothing
+ * else is dropped — a merge moves data, it does not erase it.
+ *
+ * Reads `lists` directly, never `listFor`: a merge must not seed a starter
+ * list for someone this app has never seen.
+ */
+function mergeSubjects({ requestId, fromEmails, toEmail }) {
+  const seen = merges.get(requestId);
+  if (seen) return { answer: seen };
+  if (foldedInto.has(toEmail)) return { conflict: true };
+
+  const survivor = lists.get(toEmail) ?? new Map();
+  const survivorTitles = new Set(
+    [...survivor.values()].filter((t) => starterIds.has(t.id)).map((t) => t.title),
+  );
+  let moved = 0;
+  let dropped = 0;
+  for (const email of fromEmails) {
+    const absorbed = lists.get(email);
+    if (!absorbed) continue;
+    for (const todo of absorbed.values()) {
+      if (starterIds.has(todo.id) && survivorTitles.has(todo.title)) {
+        starterIds.delete(todo.id);
+        dropped += 1;
+        continue;
+      }
+      if (starterIds.has(todo.id)) survivorTitles.add(todo.title);
+      survivor.set(todo.id, todo);
+      moved += 1;
+    }
+    lists.delete(email);
+  }
+  const changed = moved + dropped > 0;
+  if (changed) lists.set(toEmail, survivor);
+
+  const alreadyFolded = fromEmails.every((email) => foldedInto.get(email) === toEmail);
+  const status = changed || alreadyFolded ? "done" : "nothing_to_merge";
+  if (status === "done") {
+    for (const email of fromEmails) foldedInto.set(email, toEmail);
+    // A chain never leaves anyone pointing at an absorbed address.
+    for (const [email, into] of foldedInto) {
+      if (fromEmails.includes(into)) foldedInto.set(email, toEmail);
+    }
+  }
+  const answer = {
+    requestId,
+    status,
+    moved: changed ? { todos: moved } : {},
+    conflicts: dropped > 0 ? [{ label: "starter_todos", kept: "to", count: dropped }] : [],
+  };
+  merges.set(requestId, answer);
+  return { answer };
+}
+
+export function createApp({
+  slug = SLUG,
+  embedKey = EMBED_KEY,
+  apiKey = WORKSPACE_API_KEY,
+  signingKeys = SIGNING_KEYS,
+  workspaceOrigin = WORKSPACE_ORIGIN,
+  graceMs = OFFBOARD_GRACE_HOURS * 60 * 60_000,
+  now = () => Date.now(),
+  fetchImpl,
+} = {}) {
+  const offboarding = createOffboarding({
+    slug,
+    workspaceOrigin,
+    apiKey,
+    deleteOrg,
+    now,
+    fetchImpl,
+    graceMs,
+    log: (level, event, fields) => console[level === "error" ? "error" : "log"](event, fields ?? {}),
+  });
+
+  const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const path = url.pathname.replace(/\/+$/, "") || "/";
     const method = req.method ?? "GET";
@@ -312,10 +550,80 @@ export function createApp({ slug = SLUG, embedKey = EMBED_KEY, apiKey = WORKSPAC
     if (!apiKeyOk(req, apiKey)) {
       return fail(res, 401, "UNAUTHENTICATED", "Bad or missing service key.");
     }
+
+    // App offboarding: a signed notice about an organization, not a person,
+    // so it carries no identity token. The signature is the second lock.
+    if (method === "POST" && path === ORG_OFFBOARD_PATH) {
+      if (signingKeys.length === 0) {
+        // 503 is retried by the workspace; a 401 here would be final.
+        return fail(res, 503, "NOT_CONFIGURED", "Set SIGNING_KEY to receive offboarding notices.");
+      }
+      const raw = await readRaw(req, MAX_NOTICE_BYTES);
+      if (raw === null) return fail(res, 413, "PAYLOAD_TOO_LARGE", "That notice is too large.");
+      const signature = verifyNoticeSignature({
+        secrets: signingKeys,
+        signatureHeader: req.headers["x-xr-signature"],
+        timestampHeader: req.headers["x-xr-timestamp"],
+        rawBody: raw,
+        nowSeconds: Math.floor(now() / 1000),
+      });
+      if (!signature.ok) {
+        return fail(res, 401, "UNAUTHENTICATED", "That notice is not signed by the workspace.");
+      }
+      let value;
+      try {
+        value = JSON.parse(raw);
+      } catch {
+        return fail(res, 400, "VALIDATION_ERROR", "Body must be JSON.");
+      }
+      const parsed = parseOffboardNotice(value);
+      if (!parsed.ok) {
+        return fail(res, 400, "VALIDATION_ERROR", "Not an app.uninstalled or offboarding.cancelled notice.");
+      }
+      const answer = offboarding.receive(parsed.notice);
+      if (answer.code) return fail(res, answer.status, answer.code, answer.message);
+      return ok(res, answer.body, answer.status);
+    }
     // The identity token: who the call is for. Signed, or refused.
-    const identity = resolveIdentity(req, url, { embedKey, slug });
+    const identity = resolveIdentity(req, url, {
+      embedKey,
+      slug,
+      nowSeconds: Math.floor(now() / 1000),
+    });
     if (identity.error) return fail(res, identity.status, identity.code, identity.error);
     const { email } = identity;
+    const exportToken = Array.isArray(identity.scope) && identity.scope.includes(ORG_EXPORT_SCOPE);
+
+    // Organization export: an admin downloading everything held for ONE
+    // organization. The token's `companyId` must BE that organization.
+    if (method === "POST" && path === ORG_EXPORT_PATH) {
+      if (!exportToken) {
+        return fail(res, 403, "SCOPE_INSUFFICIENT", "An export needs a token of scope org-export.");
+      }
+      const request = parseExportRequest(await readJson(req));
+      if (!request) {
+        return fail(res, 400, "VALIDATION_ERROR", "Send exactly requestId, orgId and cursor.");
+      }
+      if (!identity.companyId || request.orgId !== identity.companyId) {
+        return fail(res, 403, "FORBIDDEN", "That token is not for this organization.");
+      }
+      const rows = membersOf(request.orgId).flatMap((owner) =>
+        [...(lists.get(owner)?.values() ?? [])].map((todo) => ({ ...todo, owner })),
+      );
+      const page = exportPage({
+        service: slug,
+        buckets: [{ key: "todos", label: "To-dos", rows }],
+        cursor: request.cursor,
+        now: now(),
+      });
+      if (!page) return fail(res, 400, "VALIDATION_ERROR", "That cursor was not issued here.");
+      return ok(res, page);
+    }
+    // An export token is good for the export and nothing else.
+    if (exportToken) {
+      return fail(res, 403, "SCOPE_INSUFFICIENT", "That token is for organization export only.");
+    }
+    noteMembership(email, identity.companyId);
 
     if (method === "GET" && path === "/api/v1/resources") {
       const items = [...listFor(email).values()];
@@ -342,16 +650,64 @@ export function createApp({ slug = SLUG, embedKey = EMBED_KEY, apiKey = WORKSPAC
       const results = [...listFor(email).values()]
         .filter((todo) => words.every((word) => todo.title.toLowerCase().includes(word)))
         .slice(0, limit)
-        .map((todo) => ({
-          id: todo.id,
-          service: slug,
-          type: "todo",
-          title: todo.title,
-          snippet: todo.done ? "Done" : "To do",
-          deepLink: `/svc/${slug}/today`,
-          score: todo.title.toLowerCase().startsWith(q) ? 0.9 : 0.6,
-        }));
+        .map((todo) => searchResult(slug, todo, todo.title.toLowerCase().startsWith(q) ? 0.9 : 0.6));
       return ok(res, { results });
+    }
+
+    // Search lookup (§6.3.1): one result again by its id, so a pinned result
+    // survives a rename. The caller's own to-dos only; not found and not
+    // yours are the same 404.
+    const lookup = path.match(/^\/api\/v1\/search\/items\/([^/]+)$/);
+    if (method === "GET" && lookup) {
+      let id;
+      try {
+        id = decodeURIComponent(lookup[1]);
+      } catch {
+        return fail(res, 400, "VALIDATION_ERROR", "id must be 1 to 200 characters.");
+      }
+      if (id.length < 1 || id.length > 200) {
+        return fail(res, 400, "VALIDATION_ERROR", "id must be 1 to 200 characters.");
+      }
+      const todo = listFor(email).get(id);
+      return todo
+        ? ok(res, { result: searchResult(slug, todo, 1) })
+        : fail(res, 404, "NOT_FOUND", "No such item.");
+    }
+
+    // Subject merge: the workspace folds one person into another. The same
+    // two credentials, with a token of scope `merge` whose `sub` is the
+    // survivor; who is absorbed rides in the body, never the URL. Idempotent
+    // on `requestId`.
+    if (method === "POST" && path === "/api/v1/subject/merge") {
+      const scope = identity.scope;
+      if (!Array.isArray(scope) || !scope.includes("merge")) {
+        return fail(
+          res,
+          403,
+          "SCOPE_INSUFFICIENT",
+          "A subject merge needs a token of scope merge.",
+        );
+      }
+      const request = parseMergeRequest(await readJson(req));
+      if (!request) {
+        return fail(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "Send requestId, from.emails, to.email, to.emails and reason.",
+        );
+      }
+      if (request.fromEmails.includes(request.toEmail)) {
+        return fail(res, 400, "VALIDATION_ERROR", "The survivor cannot also be absorbed.");
+      }
+      if (request.toEmail !== email) {
+        return fail(res, 403, "IDENTITY_MISMATCH", "to.email does not match the signed token.");
+      }
+      const result = mergeSubjects(request);
+      if (result.conflict) {
+        return fail(res, 409, "MERGE_CONFLICT", "to has itself been merged into another person.");
+      }
+      return ok(res, result.answer);
     }
 
     if (method === "GET" && path === "/api/v1/pages") {
@@ -391,11 +747,18 @@ export function createApp({ slug = SLUG, embedKey = EMBED_KEY, apiKey = WORKSPAC
 
     return fail(res, 404, "NOT_FOUND", "Not found.");
   });
+  // `runDue()` deletes and acknowledges what is due; the entrypoint runs it
+  // every minute, tests drive it by hand.
+  server.offboarding = offboarding;
+  return server;
 }
 
 const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].split("/").pop());
 if (isMain) {
   const server = createApp();
+  setInterval(() => {
+    server.offboarding.runDue().catch((error) => console.error("offboard_sweep_failed", error?.name));
+  }, 60_000).unref();
   server.listen(PORT, () => {
     // Report the port actually bound, so `PORT=0` (an ephemeral port, which is
     // how the end-to-end test starts this) is usable.
